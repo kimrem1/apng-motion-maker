@@ -17,7 +17,8 @@ import {
   resetIdCounter,
 } from '@/core/factory.ts'
 import type { AssetRef, MotionProject } from '@/core/types.ts'
-import { defaultParticleSpec } from '@/particles/config.ts'
+import { EFFECTS, defaultParticleSpec } from '@/particles/config.ts'
+import { PARTICLE_SETS, particleSetSpec } from '@/particles/sets.ts'
 import { particleLoops, particlePhase } from '@/particles/frames.ts'
 import { migrateProject } from '@/project/migrate.ts'
 import { useDocumentStore } from '@/state/document.ts'
@@ -44,8 +45,8 @@ describe('파티클 레이어 저장 파일', () => {
     expect(JSON.stringify(doc)).toBe(JSON.stringify(before))
   })
 
-  it('12개 효과 전부 왕복이 안정적이다', () => {
-    for (const effect of ['rain', 'snow', 'dust', 'flare', 'sparkle', 'petal', 'fog', 'firefly', 'bokeh', 'ripple', 'caustic', 'bloom'] as const) {
+  it('모든 효과의 왕복이 안정적이다', () => {
+    for (const effect of EFFECTS) {
       const before = baseDoc()
       before.layers.push(createParticleLayer(defaultParticleSpec(effect), effect, 0))
       const { doc } = migrateProject(JSON.parse(JSON.stringify(before)) as unknown)
@@ -111,6 +112,45 @@ describe('파티클 스토어', () => {
     const { layerId } = s().addParticle({ name: '눈', spec: defaultParticleSpec('snow') })
     s().setParticleSpec(layerId, { ...s().doc.layers[0]!.particle!, speed: 99 })
     expect(s().doc.layers[0]!.particle!.speed).toBe(3)
+  })
+
+  it('연출 묶음은 폴더 하나에 담기고 실행취소 한 칸이다', () => {
+    const set = PARTICLE_SETS[0]!
+    const depth = s().past.length
+    const { layerIds } = s().addParticleSet({
+      label: '묶음',
+      folderName: set.name,
+      layers: set.layers.map((layer, i) => ({ name: layer.effect, spec: particleSetSpec(layer, i) })),
+    })
+    expect(layerIds).toHaveLength(set.layers.length + 1)
+    expect(s().past.length).toBe(depth + 1)
+
+    const layers = s().doc.layers
+    const folder = layers.find((l) => l.id === layerIds[0])!
+    expect(folder.type).toBe('group')
+    const kids = layers.filter((l) => l.folderId === folder.id)
+    expect(kids).toHaveLength(set.layers.length)
+    // 적어 둔 순서(아래에서 위)가 문서에서도 그대로다.
+    expect(kids.map((l) => l.particle!.effect)).toEqual(set.layers.map((l) => l.effect))
+
+    s().undo()
+    expect(s().doc.layers).toHaveLength(0)
+  })
+
+  it('빈 묶음은 아무것도 만들지 않는다', () => {
+    const depth = s().past.length
+    expect(s().addParticleSet({ label: '빈', folderName: '빈', layers: [] }).layerIds).toEqual([])
+    expect(s().past.length).toBe(depth)
+    expect(s().doc.layers).toHaveLength(0)
+  })
+
+  it('옛 문서(끊어 찍기가 없던 때)를 열면 끊어 찍기가 꺼진 채로 들어온다', () => {
+    const before = baseDoc()
+    before.layers.push(createParticleLayer(defaultParticleSpec('snow'), '눈', 0))
+    const raw = JSON.parse(JSON.stringify(before)) as { layers: { particle: Record<string, unknown> }[] }
+    delete raw.layers[0]!.particle.hold
+    const { doc } = migrateProject(raw as unknown)
+    expect(doc.layers[0]!.particle!.hold).toBe(1)
   })
 
   it('값이 같으면 실행취소 칸을 만들지 않는다', () => {

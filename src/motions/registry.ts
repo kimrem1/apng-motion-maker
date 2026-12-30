@@ -31,6 +31,12 @@ import { GLITCH_PRESETS } from './presets/glitch.ts'
 import { COMBO_PRESETS } from './presets/combo.ts'
 import { REVEAL_PRESETS } from './presets/reveal.ts'
 import { TEXT_PRESETS } from './presets/text.ts'
+import {
+  EXTRA_APPEAR_PRESETS,
+  EXTRA_ATTENTION_PRESETS,
+  EXTRA_DISAPPEAR_PRESETS,
+  EXTRA_MOVE_PRESETS,
+} from './presets/extra.ts'
 import { clamp, clamp01 } from './presets/shared.ts'
 
 /**
@@ -85,6 +91,11 @@ export const MOTION_PRESETS: MotionPreset[] = [
   ...COMBO_PRESETS,
   ...REVEAL_PRESETS,
   ...TEXT_PRESETS,
+  // 뒤에 들어온 것들. 카테고리 안에서는 맨 뒤에 붙는다 (byCategory 는 정의 순서를 따른다).
+  ...EXTRA_APPEAR_PRESETS,
+  ...EXTRA_DISAPPEAR_PRESETS,
+  ...EXTRA_MOVE_PRESETS,
+  ...EXTRA_ATTENTION_PRESETS,
 ]
 
 export const MOTION_PRESET_BY_ID: ReadonlyMap<string, MotionPreset> = new Map(

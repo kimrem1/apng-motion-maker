@@ -140,11 +140,10 @@ export function EffectStack({ layer }: EffectStackProps) {
   // 재정렬
   // -------------------------------------------------------------------------
 
-  /** 한 칸씩 미는 액션밖에 없다. 거리를 반복 호출로 옮긴다. */
+  /** 끌어 놓기 한 번은 실행취소 한 칸이다. 거리를 한 번에 넘긴다. */
   const moveBy = useCallback(
     (effectId: string, from: number, to: number): void => {
-      const step: -1 | 1 = to > from ? 1 : -1
-      for (let i = 0; i < Math.abs(to - from); i += 1) reorderEffect(layer.id, effectId, step)
+      if (to !== from) reorderEffect(layer.id, effectId, to - from)
     },
     [layer.id, reorderEffect],
   )

@@ -24,10 +24,14 @@
 import type { LoopMode } from '@/core/types.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore } from '@/state/layerUi.ts'
-import { applyPresetToDocument, clearAppliedPreset } from '@/state/presetActions.ts'
-import { usePresetUiStore } from '@/state/presetUi.ts'
+import {
+  applyPresetToDocument,
+  clearAppliedPreset,
+  isPresetOnTarget,
+} from '@/state/presetActions.ts'
 import { useTimelineUiStore, type GraphTarget } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
+import { frameForEdit } from '@/ui/canvas/livePlayhead.ts'
 import { EASY_PRESETS, MOTION_PRESETS } from '@/motions/registry.ts'
 
 // ---------------------------------------------------------------------------
@@ -309,7 +313,6 @@ const docStore = () => useDocumentStore.getState()
 const uiStore = () => useUiStore.getState()
 const timelineStore = () => useTimelineUiStore.getState()
 const layerStore = () => useLayerUiStore.getState()
-const presetUiStore = () => usePresetUiStore.getState()
 
 const NO_LAYER = '먼저 이미지나 도형을 넣어 주세요'
 const NOT_WIRED = '아직 연결되지 않았습니다'
@@ -329,13 +332,18 @@ function currentLayerId(): string | null {
   return docStore().doc.layers[0]?.id ?? null
 }
 
-/** 키프레임을 찍을 대상. 그래프 대상 -> 선택된 키의 속성 순. */
+/**
+ * 키프레임을 찍을 대상. 열려 있는 그래프의 대상 -> 선택된 키의 속성 -> 닫힌 그래프의 옛 대상 순.
+ *
+ * 닫힌 그래프의 대상을 맨 앞에 두면, 그래프를 한 번 열었던 속성이 그 뒤로도 G 와
+ * Alt+K 를 가로챈다. 회전 키를 골라 Alt+K 를 눌렀는데 키가 가로 위치에 찍힌다.
+ */
 function keyframeTarget(): GraphTarget | null {
   const timeline = timelineStore()
-  if (timeline.graphTarget) return timeline.graphTarget
+  if (timeline.graphOpen && timeline.graphTarget) return timeline.graphTarget
   const first = timeline.selectedKeys[0]
   if (first) return { layerId: first.layerId, prop: first.prop }
-  return null
+  return timeline.graphTarget
 }
 
 function maxFrame(): number {
@@ -350,8 +358,14 @@ function goToFrame(frame: number): void {
   uiStore().setPlayheadFrame(clamped)
 }
 
+/** 재생 중에는 스토어 값이 뒤처져 있다. 실제로 그려지는 프레임을 기준으로 삼는다. */
+function editFrame(): number {
+  const ui = uiStore()
+  return frameForEdit(ui.playing, ui.playheadFrame)
+}
+
 function stepFrame(delta: number): void {
-  goToFrame(uiStore().playheadFrame + delta)
+  goToFrame(editFrame() + delta)
 }
 
 const LOOP_CYCLE: readonly LoopMode[] = ['loop', 'pingPong', 'once', 'loopWithHold']
@@ -407,7 +421,7 @@ function applyPreset(presetId: string): void {
    * 같은 슬롯을 다시 누르면 끈다. 갤러리 카드와 같은 규칙이다.
    * PRO 에서 손본 문서는 끄지 않는다 (걷어내는 계산이 그 편집을 함께 지울 수 있다).
    */
-  if (presetUiStore().appliedId === presetId && docStore().doc.presetRef?.dirty !== true) {
+  if (isPresetOnTarget(presetId) && docStore().doc.presetRef?.dirty !== true) {
     const off = clearAppliedPreset()
     if (off.ok) {
       notify(off.message ?? '모션을 뺐습니다.', 'info')
@@ -428,10 +442,10 @@ const PRESET_SLOTS = EASY_PRESETS.slice(0, 9)
 const FILE_COMMANDS: Command[] = [
   {
     id: 'file.open',
-    label: '이미지 열기',
+    label: '프로젝트 열기',
     category: '파일',
     keys: ['$mod+o'],
-    hint: '파일에서 이미지를 불러옵니다',
+    hint: '.mmproj 파일을 엽니다',
     keywords: ['open', 'import', 'file', '불러오기', '가져오기'],
     when: () => host.openFile != null,
     reason: () => (host.openFile ? undefined : NOT_WIRED),
@@ -505,14 +519,26 @@ const EDIT_COMMANDS: Command[] = [
     category: '편집',
     keys: ['$mod+d'],
     keywords: ['duplicate', 'copy', '복사'],
-    when: () => host.duplicateLayer != null && currentLayerId() != null,
-    reason: () => {
-      if (!host.duplicateLayer) return NOT_WIRED
-      return currentLayerId() ? undefined : NO_LAYER
-    },
+    when: () => currentLayerId() != null,
+    reason: () => (currentLayerId() ? undefined : NO_LAYER),
     run: () => {
-      const id = currentLayerId()
-      if (id) host.duplicateLayer?.(id)
+      // 여러 장을 골라 뒀으면 전부 복제한다. 아니면 지금 조작 대상 한 장이다.
+      const selected = layerStore().selectedLayerIds
+      const current = currentLayerId()
+      const ids = selected.length > 0 ? [...selected] : current ? [current] : []
+      if (ids.length === 0) return
+      // 호스트가 따로 처리하겠다고 하면 맡긴다. 기본은 문서 스토어의 복제다.
+      if (host.duplicateLayer && ids.length === 1) {
+        host.duplicateLayer(ids[0]!)
+        return
+      }
+      const { layerIds } = docStore().duplicateLayers(ids)
+      // 복제본을 고른다. 이어서 옮기거나 값을 바꾸는 대상이 복제본이어야 한다.
+      const tops = layerIds.filter((id) => {
+        const layer = docStore().doc.layers.find((l) => l.id === id)
+        return layer !== undefined && (layer.folderId === undefined || !layerIds.includes(layer.folderId))
+      })
+      if (tops.length > 0) layerStore().setSelectedLayerIds(tops, tops[tops.length - 1] ?? null)
     },
   },
   {
@@ -657,7 +683,7 @@ const TIMELINE_COMMANDS: Command[] = [
     run: () => {
       const target = keyframeTarget()
       if (!target) return
-      docStore().addKeyframe(target.layerId, target.prop, Math.round(uiStore().playheadFrame))
+      docStore().addKeyframe(target.layerId, target.prop, editFrame())
     },
   },
   {

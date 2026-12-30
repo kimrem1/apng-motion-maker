@@ -181,6 +181,33 @@ export function effectiveRepeat(layer: Layer, durationFrames: number): number {
   return Math.max(1, Math.min(wanted, cap))
 }
 
+/**
+ * 문서 프레임을 이 레이어의 트랙 프레임으로 옮긴다 (배수와 왕복 / 한 번만).
+ *
+ * 따로 꺼낸 이유: 캔버스 드래그도 같은 식으로 읽고 써야 한다. 화면은 트랙 프레임으로
+ * 그리는데 드래그가 문서 프레임으로 읽으면, 배수나 왕복이 걸린 레이어는 손을 따라오지
+ * 않고 키가 엉뚱한 프레임에 박힌다 (ui/canvas/stageDrag.ts).
+ */
+export function layerLocalFrames(
+  layer: Layer,
+  frame: number,
+  durationFrames: number,
+): { localFrame: number; modifierFrame: number } {
+  const repeat = effectiveRepeat(layer, durationFrames)
+  const period = repeat > 1 ? durationFrames / repeat : durationFrames
+  const loopMode = layer.motionLoop
+  if (loopMode === 'pingPong') {
+    const pos = period > 0 ? (frame % period) / period : 0
+    const tri = pos < 0.5 ? pos * 2 : (1 - pos) * 2
+    return { localFrame: tri * durationFrames, modifierFrame: frame }
+  }
+  if (loopMode === 'once') {
+    const clamped = Math.min(frame, period)
+    return { localFrame: clamped * repeat, modifierFrame: clamped }
+  }
+  return { localFrame: repeat > 1 ? (frame % period) * repeat : frame, modifierFrame: frame }
+}
+
 export function resolveLayerTransform(
   layer: Layer,
   frame: number,
@@ -213,22 +240,10 @@ export function resolveLayerTransform(
    * 영영 샘플되지 않는다. 배수(repeat) 분기가 원래 그렇듯 흔들림은 문서 시간을 지키고,
    * once 만 주기 끝에서 멈춰 세운다. 멈춘 모션 위에서 흔들림만 계속되면 안 되기 때문이다.
    */
+  const { localFrame, modifierFrame } = layerLocalFrames(layer, frame, durationFrames)
+  // 모디파이어에는 프레임이 아니라 줄어든 길이를 넘긴다 (위 주석).
   const repeat = effectiveRepeat(layer, durationFrames)
   const period = repeat > 1 ? durationFrames / repeat : durationFrames
-  const loopMode = layer.motionLoop
-  let localFrame: number
-  let modifierFrame = frame
-  if (loopMode === 'pingPong') {
-    const pos = period > 0 ? (frame % period) / period : 0
-    const tri = pos < 0.5 ? pos * 2 : (1 - pos) * 2
-    localFrame = tri * durationFrames
-  } else if (loopMode === 'once') {
-    const clamped = Math.min(frame, period)
-    localFrame = clamped * repeat
-    modifierFrame = clamped
-  } else {
-    localFrame = repeat > 1 ? (frame % period) * repeat : frame
-  }
 
   const t = identityTransform()
   t.anchorX = layer.anchor[0]

@@ -58,6 +58,16 @@ function fingerprintOf(layer: Layer): string {
   const persp = layer.perspective ?? '-'
   const flags = `${layer.visible ? 'v' : '-'}${layer.locked ? 'l' : '-'}${layer.blend}`
   const anchor = layer.anchor.join(',')
+  /*
+   * 색 입히기와 구간. 낱장에 건 것은 손댄 것으로 본다. 폴더에 건 것은 지문에 넣지
+   * 않는다. 세트 전체에 색을 입히거나 컷에 넣는 것은 흔한 조작이고, 그것 때문에
+   * 세기 슬라이더가 멈추면 안 된다. 폴더의 것은 갈아끼울 때 새 폴더가 물려받는다
+   * (document.ts addShapeScene).
+   */
+  const own =
+    layer.type === 'group'
+      ? '-'
+      : `${layer.tint ? JSON.stringify(layer.tint) : ''};${layer.inFrame ?? ''};${layer.outFrame ?? ''};${layer.inFade ?? ''};${layer.outFade ?? ''}`
   return [
     layer.name,
     shape ? JSON.stringify(shape) : '-',
@@ -68,6 +78,7 @@ function fingerprintOf(layer: Layer): string {
     flags,
     anchor,
     layer.modifiers.length,
+    own,
   ].join('|')
 }
 

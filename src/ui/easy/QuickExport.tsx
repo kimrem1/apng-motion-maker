@@ -105,6 +105,8 @@ export function QuickExport({ onOpenSettings }: QuickExportProps) {
       if (e.key !== 'Escape') return
       // 재인코딩 중에 Esc 로 닫히면 진행 중인 작업을 잃는다. 취소를 먼저 누르게 한다.
       if (busy) return
+      // 전역 Esc(선택 해제)가 같은 키로 함께 실행되지 않게 한다.
+      e.preventDefault()
       reset()
     }
     document.addEventListener('keydown', onKey)

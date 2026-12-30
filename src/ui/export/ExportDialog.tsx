@@ -22,7 +22,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 
-import { CANVAS_MAX, CANVAS_MIN, FPS_CHOICES, FRAMES_MAX } from '@/core/types.ts'
+import { CANVAS_MAX, CANVAS_MIN, FPS_CHOICES, FRAMES_MAX, GIF_EXACT_FPS } from '@/core/types.ts'
 import { isGifExactFps } from '@/core/time.ts'
 import {
   exportFrames,
@@ -367,6 +367,9 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
       if (e.key !== 'Escape') return
       // 내보내는 중에 Esc 로 닫히면 진행 중인 작업을 잃는다. 취소를 먼저 누르게 한다.
       if (busy) return
+      // 이 키의 주인은 다이얼로그다. 표시하지 않으면 같은 Esc 가 window 의 전역
+      // 단축키까지 올라가 레이어 선택도 함께 푼다 (그때는 모달이 이미 사라져 있다).
+      e.preventDefault()
       onClose()
     }
     document.addEventListener('keydown', onKey)
@@ -415,6 +418,17 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
     void start(baseSettings)
   }
 
+  /**
+   * 직전 결과가 낮춘 fps 로 만들어졌으면 그 fps 를 이어받는다.
+   * 이어받지 않으면 fps 를 낮춰 놓고 화질만 다시 고르는 순간 원래 fps 로 되돌아간다.
+   * 프레임 수는 지금 문서 길이에서 다시 센다. 그 사이 길이를 바꿨을 수 있다.
+   */
+  const keptTimeline = (): { applyTimeline: { fps: number; durationFrames: number } } | undefined => {
+    const fps = result?.timeline?.fps
+    if (fps === undefined || fps === doc.timeline.fps) return undefined
+    return { applyTimeline: { fps, durationFrames: framesAtFps(fps) } }
+  }
+
   /** 재인코딩. 설정만 바꾸므로 문서는 그대로다. */
   const handleReencode = (next: ExportSettings): void => {
     setPurposeId('custom')
@@ -423,27 +437,43 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
     // 왕복하는 순간 '처음 한 번 깔기' 분기가 줄여 둔 크기와 바꾼 포맷을 초기값으로 덮는다.
     customTouchedRef.current = true
     setPlan(null)
+    const kept = keptTimeline()
     reset()
-    void start(next)
+    void start(next, kept)
   }
 
-  const lowerFps = [...FPS_CHOICES].filter((f) => f < doc.timeline.fps).pop()
+  /** 재생 시간을 지키며 이 fps 로 내보낼 때의 프레임 수. */
+  function framesAtFps(fps: number): number {
+    return Math.min(
+      FRAMES_MAX,
+      Math.max(2, Math.round((doc.timeline.durationFrames * fps) / doc.timeline.fps)),
+    )
+  }
+
+  /*
+   * 다음으로 낮출 fps. 기준은 문서가 아니라 **직전 결과**의 fps 다. 문서는 바뀌지
+   * 않으므로 문서를 기준으로 삼으면 몇 번을 눌러도 같은 값으로만 내려간다.
+   *
+   * 한 칸 아래가 아니라 적어도 20% 낮은 값을 고른다. 25 -> 24 는 프레임 한 장만
+   * 빠질 뿐 용량이 거의 그대로다. GIF 는 1/100초 격자에 딱 맞는 값에서만 고른다.
+   * 격자에 안 맞는 fps 는 재생 속도가 달라진다.
+   */
+  const currentFps = result?.timeline?.fps ?? doc.timeline.fps
+  const fpsPool: readonly number[] =
+    result?.settings.format === 'gif' ? [...GIF_EXACT_FPS].sort((a, b) => a - b) : FPS_CHOICES
+  const lowerFps =
+    fpsPool.filter((f) => f <= currentFps * 0.8).pop() ??
+    fpsPool.filter((f) => f < currentFps).pop()
 
   /**
-   * fps 를 낮추면 문서가 바뀐다(undo 대상).
-   * 지속시간을 유지하려면 프레임 수도 같이 줄여야 한다. 안 그러면 애니메이션이 느려진다.
-   * 문서 변경과 내보내기 시작은 useExport 안에서 한 덩어리로 처리한다.
+   * fps 를 낮춰 다시 만든다. 문서는 바뀌지 않는다. 원본 프레임을 솎아 이번 파일만
+   * 그렇게 만든다 (useExport 의 applyTimeline).
    */
   const handleLowerFps = (): void => {
     if (lowerFps === undefined || !result) return
-    const scale = lowerFps / doc.timeline.fps
-    const nextFrames = Math.min(
-      FRAMES_MAX,
-      Math.max(1, Math.round(doc.timeline.durationFrames * scale)),
-    )
     const next = result.settings
     reset()
-    void start(next, { applyTimeline: { fps: lowerFps, durationFrames: nextFrames } })
+    void start(next, { applyTimeline: { fps: lowerFps, durationFrames: framesAtFps(lowerFps) } })
   }
 
   const setLongestEdge = (px: number): void => {
@@ -472,7 +502,9 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
         renderer: handle.renderer,
         assets: handle.getAssets(),
         settings: baseSettings,
-        targetBytes: Math.max(1, Math.round(targetMb * MB)),
+        // 칸에 0 이나 음수가 들어와도 0.1MB 아래로는 겨냥하지 않는다. 1바이트를 목표로
+        // 삼으면 화질을 끝까지 깎은 계획이 나온다.
+        targetBytes: Math.round(Math.max(0.1, targetMb) * MB),
         signal: controller.signal,
       }
       const next = await planForTargetSize(planArgs)
@@ -606,8 +638,9 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
               busy={busy}
               stale={stale}
               onRemake={() => {
+                const kept = keptTimeline()
                 reset()
-                void start(result.settings)
+                void start(result.settings, kept)
               }}
               onReencode={handleReencode}
               onLowerFps={handleLowerFps}
@@ -615,7 +648,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
               lowerFpsLabel={
                 lowerFps === undefined
                   ? ''
-                  : `${doc.timeline.fps}fps 를 ${lowerFps}fps 로 낮춰 다시 만듭니다`
+                  : `${currentFps}fps 를 ${lowerFps}fps 로 낮춰 다시 만듭니다. 문서는 바뀌지 않습니다`
               }
             />
           ) : (
@@ -992,7 +1025,11 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                       aria-label="목표 용량 (MB)"
                       onChange={(e) => {
                         const v = Number(e.target.value)
-                        if (Number.isFinite(v)) setTargetMb(v)
+                        if (!Number.isFinite(v)) return
+                        setTargetMb(v)
+                        // 목표가 바뀌면 앞의 계획은 버린다. 남겨 두면 2MB 로 짠 계획을
+                        // 두고 "1.0MB 이하로 맞췄습니다" 라고 말한다.
+                        if (plan) setPlan(null)
                       }}
                     />
                     <span className="mm-input-suffix" aria-hidden="true">
@@ -1076,8 +1113,8 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                       </button>
                     </div>
                     <p className="mm-field-hint">
-                      아래 [내보내기] 를 누르면 조정 후 설정으로 만듭니다. 속도와 프레임 수 변경은
-                      타임라인에도 반영되며 실행취소로 되돌릴 수 있습니다.
+                      아래 [내보내기] 를 누르면 조정 후 설정으로 만듭니다. 속도와 프레임 수는 이번
+                      파일에만 적용되고 문서의 타임라인은 바뀌지 않습니다.
                     </p>
                   </div>
                 ) : null}

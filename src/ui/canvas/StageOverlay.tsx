@@ -25,7 +25,7 @@ import {
 } from 'react'
 
 import type { Mat3 } from '@/core/transform.ts'
-import { useDocumentStore } from '@/state/document.ts'
+import { nextDragSession, useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore } from '@/state/layerUi.ts'
 import { useUiStore } from '@/state/ui.ts'
 import { frameForEdit } from './livePlayhead.ts'
@@ -131,6 +131,8 @@ interface DragSession {
   starts: DragStart[]
   folders: ReadonlyMap<string, Mat3>
   moved: boolean
+  /** 실행취소 묶음 키. 포인터다운마다 새로 받는다. */
+  key: string
 }
 
 export interface StageOverlayProps {
@@ -260,6 +262,7 @@ export function StageOverlay({ scale }: StageOverlayProps) {
       starts,
       folders: scene.folders,
       moved: false,
+      key: `stageDrag:${nextDragSession()}`,
     }
 
     try {
@@ -331,7 +334,7 @@ export function StageOverlay({ scale }: StageOverlayProps) {
       if (!value) continue
       moves.push({ layerId: item.layerId, x: value.x, y: value.y })
     }
-    if (moves.length > 0) useDocumentStore.getState().setLayerTranslate(moves, drag.frame)
+    if (moves.length > 0) useDocumentStore.getState().setLayerTranslate(moves, drag.frame, drag.key)
   }
 
   const cell = gridSize * (scale > 0 ? scale : 1)

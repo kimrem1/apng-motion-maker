@@ -241,7 +241,8 @@ export function TimelineAriaTree({
         if (e.shiftKey && key) {
           // 프레임 이동. 이게 키보드 편집 경로의 핵심이다.
           // 이동이 거부되면 커서를 옮기지 않는다. 없는 노드를 가리키면 포커스가 첫 줄로 튄다.
-          const to = Math.min(model.durationFrames - 1, key.f + 1)
+          // 상한은 길이다. 이음새용 닫는 키가 프레임 = 길이 에 있다 (Timeline.deltaValid).
+          const to = Math.min(model.durationFrames, key.f + 1)
           if (to !== key.f && onMoveKey(row.prop, key.f, to)) {
             moveActive(keyId(row.prop, to))
           }

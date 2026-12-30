@@ -39,7 +39,7 @@ import {
 } from 'react'
 
 import type { TrackProp } from '@/core/types.ts'
-import { useDocumentStore } from '@/state/document.ts'
+import { nextDragSession, useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore, type LayerSelectMode } from '@/state/layerUi.ts'
 import {
   clearRanges,
@@ -51,6 +51,7 @@ import {
 } from '@/state/rangeActions.ts'
 import { useTimelineUiStore, type KeyRef } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
+import { frameForEdit } from '@/ui/canvas/livePlayhead.ts'
 import { buildLayerRows } from '@/ui/layers/layerTree.ts'
 import { GraphEditor } from './GraphEditor.tsx'
 import { ClipAriaList, TimelineAriaTree } from './TimelineAriaTree.tsx'
@@ -363,6 +364,7 @@ export function Timeline(): ReactNode {
   const timeline = useDocumentStore((s) => s.doc.timeline)
   const addKeyframe = useDocumentStore((s) => s.addKeyframe)
   const removeKeyframe = useDocumentStore((s) => s.removeKeyframe)
+  const removeKeyframes = useDocumentStore((s) => s.removeKeyframes)
   const moveKeyframe = useDocumentStore((s) => s.moveKeyframe)
   const setLayerRanges = useDocumentStore((s) => s.setLayerRanges)
 
@@ -392,6 +394,34 @@ export function Timeline(): ReactNode {
 
   const layer = layers.find((l) => l.id === selectedLayerId) ?? null
   const duration = Math.max(1, timeline.durationFrames)
+
+  /*
+   * 레이어를 바꾸면 앞 레이어의 키 선택을 버린다.
+   *
+   * 타임라인은 고른 레이어의 키만 보여 준다. 선택을 남겨 두면 화면에 없는 키가
+   * 선택된 채라, 다음 Delete 가 지금 레이어가 아니라 보이지 않는 그 키를 지운다.
+   * "키 삭제" 버튼도 켜져 있는데 눌러도 반응이 없다.
+   */
+  const layerIdForKeys = layer?.id ?? null
+  useEffect(() => {
+    const store = useTimelineUiStore.getState()
+    if (store.selectedKeys.length === 0) return
+    const mine = store.selectedKeys.filter((k) => k.layerId === layerIdForKeys)
+    if (mine.length === store.selectedKeys.length) return
+    if (mine.length === 0) store.clearSelection()
+    else store.setSelection(mine)
+  }, [layerIdForKeys])
+
+  /*
+   * 길이가 줄면 정지 상태의 재생 헤드를 안으로 가둔다.
+   * 가두지 않으면 시간 표시가 전체보다 크고, 인스펙터에서 값을 바꾸면 구간 밖
+   * 프레임에 키가 찍힌다. 재생 중에는 렌더 루프가 프레임을 감으므로 건드리지 않는다.
+   */
+  useEffect(() => {
+    const ui = useUiStore.getState()
+    if (ui.playing) return
+    if (ui.playheadFrame > duration - 1) ui.setPlayheadFrame(duration - 1)
+  }, [duration])
 
   const armedProps = useMemo(() => {
     const set = new Set<TrackProp>()
@@ -428,10 +458,12 @@ export function Timeline(): ReactNode {
   }, [selectedLayerIds, selectedLayerId])
 
   /** 구간 명령이 대상으로 삼는 레이어들. 목록 순서를 따른다. */
-  const rangeTargets = useMemo(
-    () => clipOrder.filter((id) => activeLayerIds.has(id)),
-    [clipOrder, activeLayerIds],
-  )
+  const rangeTargets = useMemo(() => {
+    // 잠긴 레이어는 뺀다. 막대 드래그와 더블클릭은 잠금을 지키는데 [ ] 와 버튼만
+    // 잠긴 레이어의 구간을 바꾸고 있었다.
+    const locked = new Set(layers.filter((l) => l.locked).map((l) => l.id))
+    return clipOrder.filter((id) => activeLayerIds.has(id) && !locked.has(id))
+  }, [clipOrder, activeLayerIds, layers])
 
   const selectedSet = useMemo(() => {
     const set = new Set<string>()
@@ -734,6 +766,17 @@ export function Timeline(): ReactNode {
     return Math.round(rawDelta / step) * step
   }
 
+  /**
+   * 키 드래그의 스냅. 이동량이 아니라 **도착 프레임** 을 격자에 맞춘다.
+   * 이동량에 걸면 격자 간격이 2 이상일 때 홀수 프레임 키가 계속 홀수에만 놓여
+   * 격자선에 영영 붙지 않는다.
+   */
+  function snapKeyDelta(origFrame: number, rawDelta: number, disabled: boolean): number {
+    if (disabled || !snap) return Math.round(rawDelta)
+    const step = chooseGridStep(pxPerFrame, 8)
+    return Math.round((origFrame + rawDelta) / step) * step - origFrame
+  }
+
   /** 이 델타가 적용 가능한가. 같은 프레임에 두 키가 겹치면 평가가 0 나눗셈을 만난다. */
   function deltaValid(items: KeyDrag['items'], delta: number): boolean {
     const byProp = new Map<TrackProp, KeyDrag['items']>()
@@ -746,7 +789,10 @@ export function Timeline(): ReactNode {
       const moving = new Set(list.map((i) => i.cur))
       const statics = liveFrames(prop).filter((f) => !moving.has(f))
       const targets = list.map((i) => i.orig + delta)
-      if (targets.some((t) => t < 0 || t > duration - 1)) return false
+      // 상한은 duration 이다. 이음새 없는 프리셋은 닫는 키를 프레임 = 길이 에 둔다
+      // (motions/presets/shared.ts lastFrame). duration - 1 로 막으면 그 키를 한 번
+      // 움직인 뒤에는 제자리로 되돌릴 수 없어 반복 이음새가 벌어진 채 남는다.
+      if (targets.some((t) => t < 0 || t > duration)) return false
       if (new Set(targets).size !== targets.length) return false
       if (targets.some((t) => statics.includes(t))) return false
     }
@@ -796,6 +842,8 @@ export function Timeline(): ReactNode {
   }
 
   function onPointerDown(e: ReactPointerEvent<HTMLCanvasElement>): void {
+    // 왼쪽 버튼만 받는다. 우클릭이 재생을 멈추고 선택을 풀고 헤드를 옮기면 안 된다.
+    if (e.button !== 0) return
     const { x, y } = localPoint(e)
     const additive = e.shiftKey || e.ctrlKey || e.metaKey
 
@@ -834,7 +882,7 @@ export function Timeline(): ReactNode {
           ? clips.filter((c) => activeLayerIds.has(c.layerId) && !c.locked)
           : [row]
 
-      dragSeq.current += 1
+      dragSeq.current = nextDragSession()
       const explicitGroup = group.filter((c) => c.explicit)
       const pending = explicitGroup.length === 0 && hit.part === 'body'
 
@@ -870,7 +918,7 @@ export function Timeline(): ReactNode {
       const items = base
         .filter((k) => k.layerId === layer.id)
         .map((k) => ({ prop: k.prop, orig: k.frame, cur: k.frame }))
-      dragSeq.current += 1
+      dragSeq.current = nextDragSession()
       dragRef.current = {
         kind: 'keys',
         pointerId: e.pointerId,
@@ -963,7 +1011,7 @@ export function Timeline(): ReactNode {
       return
     }
 
-    let delta = snapDelta(raw, noSnap)
+    let delta = snapKeyDelta(drag.items[0]?.orig ?? 0, raw, noSnap)
 
     // 재생 헤드에 달라붙는다. 키를 헤드에 정확히 맞추는 조작이 잦다.
     if (!noSnap && snap && drag.items.length === 1) {
@@ -1049,18 +1097,27 @@ export function Timeline(): ReactNode {
     return fromSelection.length > 0 ? fromSelection : model.rows.map((r) => r.prop)
   }, [layer, model, selectedKeys])
 
+  /**
+   * 편집이 쓸 프레임. 재생 중에는 스토어가 최대 0.1초 뒤처져 있어, 그 값을 쓰면
+   * 화면에 보이는 것보다 몇 프레임 앞에 키나 구간 끝이 찍힌다 (livePlayhead.ts).
+   */
+  function editFrame(): number {
+    return frameForEdit(useUiStore.getState().playing, playheadRef.current)
+  }
+
   function addAtPlayhead(): void {
     if (!layer) return
-    const frame = clamp(playheadRef.current, 0, duration - 1)
-    for (const prop of targetProps) addKeyframe(layer.id, prop, frame)
+    const frame = clamp(editFrame(), 0, duration - 1)
+    // 속성 여러 개에 한꺼번에 찍어도 실행취소는 한 칸이다.
+    const key = `addkeys:${layer.id}:${frame}`
+    for (const prop of targetProps) addKeyframe(layer.id, prop, frame, key)
   }
 
   function deleteSelected(): void {
     if (!layer) return
-    for (const k of selectedKeys) {
-      if (k.layerId !== layer.id) continue
-      removeKeyframe(k.layerId, k.prop, k.frame)
-    }
+    // 한 번에 지운다. 키마다 따로 부르면 세 개 지운 것이 Ctrl+Z 세 번이 된다.
+    const layerId = layer.id
+    removeKeyframes(selectedKeys.filter((k) => k.layerId === layerId))
     clearSelection()
   }
 
@@ -1099,12 +1156,12 @@ export function Timeline(): ReactNode {
       case '[':
         if (rangeTargets.length === 0) return
         e.preventDefault()
-        setRangeStart(rangeTargets, playheadRef.current)
+        setRangeStart(rangeTargets, editFrame())
         return
       case ']':
         if (rangeTargets.length === 0) return
         e.preventDefault()
-        setRangeEnd(rangeTargets, playheadRef.current)
+        setRangeEnd(rangeTargets, editFrame())
         return
       case 'Delete':
       case 'Backspace':
@@ -1115,12 +1172,12 @@ export function Timeline(): ReactNode {
       case 'ArrowLeft':
         e.preventDefault()
         setPlaying(false)
-        setPlayheadFrame(clamp(playheadRef.current - (e.shiftKey ? 10 : 1), 0, duration - 1))
+        setPlayheadFrame(clamp(editFrame() - (e.shiftKey ? 10 : 1), 0, duration - 1))
         return
       case 'ArrowRight':
         e.preventDefault()
         setPlaying(false)
-        setPlayheadFrame(clamp(playheadRef.current + (e.shiftKey ? 10 : 1), 0, duration - 1))
+        setPlayheadFrame(clamp(editFrame() + (e.shiftKey ? 10 : 1), 0, duration - 1))
         return
       case 'Home':
         e.preventDefault()
@@ -1188,7 +1245,7 @@ export function Timeline(): ReactNode {
           <button
             type="button"
             className="mm-btn"
-            onClick={() => setRangeStart(rangeTargets, playheadRef.current)}
+            onClick={() => setRangeStart(rangeTargets, editFrame())}
             disabled={rangeTargets.length === 0}
             title="고른 레이어가 재생 헤드에서 나타나기 시작합니다 ( [ )"
           >
@@ -1197,7 +1254,7 @@ export function Timeline(): ReactNode {
           <button
             type="button"
             className="mm-btn"
-            onClick={() => setRangeEnd(rangeTargets, playheadRef.current)}
+            onClick={() => setRangeEnd(rangeTargets, editFrame())}
             disabled={rangeTargets.length === 0}
             title="고른 레이어가 재생 헤드까지만 보입니다 ( ] )"
           >

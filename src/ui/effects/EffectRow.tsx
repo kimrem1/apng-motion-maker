@@ -17,6 +17,7 @@
 import { useId, type PointerEvent as ReactPointerEvent } from 'react'
 
 import type { EffectInstance, EffectParam } from '@/core/types.ts'
+import { DraftNumberInput } from '@/ui/widgets/Field.tsx'
 import type { EffectCategory, EffectDef, EffectParamSpec } from '@/effects/types.ts'
 import { EFFECT_BY_ID } from '@/effects/registry.ts'
 
@@ -329,21 +330,16 @@ function ParamControl({ control, param, disabled, onChange }: ControlProps) {
 
         {control.kind === 'number' ? (
           <span className="mm-input-wrap">
-            <input
+            <DraftNumberInput
               id={id}
               className="mm-input"
-              type="number"
-              inputMode="decimal"
               min={control.min}
               max={control.max}
               step={control.step}
               value={value}
               disabled={locked}
               title={lockTitle}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                if (Number.isFinite(next)) onChange(next)
-              }}
+              onChange={onChange}
             />
             {control.unit ? (
               <span className="mm-input-suffix" aria-hidden="true">
@@ -526,20 +522,16 @@ export function EffectRow(props: EffectRowProps) {
                 </label>
                 <div className="mm-fx-param-control">
                   <span className="mm-input-wrap">
-                    <input
+                    <DraftNumberInput
                       id={`${bodyId}-hold`}
                       className="mm-input"
-                      type="number"
                       min={1}
                       max={12}
                       step={1}
                       value={effect.holdFrames}
                       disabled={locked || !effect.enabled}
                       title={readOnlyReason}
-                      onChange={(e) => {
-                        const next = Number(e.target.value)
-                        if (Number.isFinite(next)) props.onHold(next)
-                      }}
+                      onChange={props.onHold}
                     />
                     <span className="mm-input-suffix" aria-hidden="true">
                       프레임

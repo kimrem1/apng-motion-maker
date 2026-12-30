@@ -94,6 +94,10 @@ export function CutPanel() {
                   label="이름"
                   value={range.name}
                   ariaLabel={`${i + 1}번 컷 이름`}
+                  // 컷이 하나뿐이면 문서에 컷 목록 자체가 없어 이름을 담을 곳이 없다.
+                  // 열어 두면 글자가 들어가지 않는 칸이 된다.
+                  disabled={ranges.length <= 1}
+                  hint={ranges.length <= 1 ? '컷을 하나 더 만들면 이름을 붙일 수 있습니다' : undefined}
                   onChange={(name) => setCutName(range.id, name)}
                 />
                 <span className="mm-cut-actions">
@@ -143,7 +147,10 @@ export function CutPanel() {
                   label="앞 컷과 겹침"
                   value={cross}
                   min={0}
-                  max={Math.max(0, frames - 1)}
+                  max={Math.max(
+                    0,
+                    Math.min(frames - 1, ((doc.cuts ?? [])[i - 1]?.frames ?? frames) - 1),
+                  )}
                   suffix="프레임"
                   disabled={i === 0}
                   hint={i === 0 ? undefined : '0 이면 딱 잘리고, 크면 서서히 섞입니다'}

@@ -28,7 +28,7 @@ import type {
   ResolvedLayer,
 } from '@/core/types.ts'
 import { resolveComposition } from '@/core/evaluate.ts'
-import { unitScale } from '@/core/evaluate.ts'
+import { layerLocalFrames, unitScale } from '@/core/evaluate.ts'
 import { buildFolderMatrices, folderChain } from '@/core/group.ts'
 import { solveOverscan, type OverscanMap } from '@/core/overscan.ts'
 import { layerIntrinsicSize } from '@/core/shape.ts'
@@ -53,6 +53,11 @@ export interface StageShape {
   /** 캔버스 좌상단 기준 픽셀. 좌상 -> 우상 -> 우하 -> 좌하 순서다. */
   quad: StagePoint[]
   locked: boolean
+  /**
+   * 캔버스 전체를 덮는 판(파티클 레이어)인가.
+   * 이런 레이어는 어디를 눌러도 맞으므로, 같은 자리에 다른 레이어가 있으면 그쪽에 양보한다.
+   */
+  backdrop?: boolean
 }
 
 export interface StageScene {
@@ -116,6 +121,7 @@ export function buildStageScene(
   const resolved = resolveComposition(doc, frame, overscan)
   const folders = buildFolderMatrices(resolved, doc.canvas.w, doc.canvas.h)
   const lockedIds = new Set(doc.layers.filter((l) => l.locked).map((l) => l.id))
+  const backdropIds = new Set(doc.layers.filter((l) => l.type === 'particle').map((l) => l.id))
 
   const halfW = doc.canvas.w / 2
   const halfH = doc.canvas.h / 2
@@ -155,7 +161,12 @@ export function buildStageScene(
     }
     if (quad.length !== 4) continue
 
-    shapes.push({ layerId: layer.layerId, quad, locked: lockedIds.has(layer.layerId) })
+    shapes.push({
+      layerId: layer.layerId,
+      quad,
+      locked: lockedIds.has(layer.layerId),
+      ...(backdropIds.has(layer.layerId) ? { backdrop: true } : {}),
+    })
   }
 
   return { shapes, folders }
@@ -185,13 +196,22 @@ export function pointInQuad(quad: readonly StagePoint[], x: number, y: number): 
   return positive || negative
 }
 
-/** 그 자리의 맨 위 레이어. 잠긴 레이어는 건너뛴다(아래 것을 잡을 수 있어야 한다). */
+/**
+ * 그 자리의 맨 위 레이어. 잠긴 레이어는 건너뛴다(아래 것을 잡을 수 있어야 한다).
+ *
+ * 파티클 판은 캔버스 전체를 덮고 보통 맨 위에 놓인다. 그대로 두면 파티클을 하나만
+ * 넣어도 캔버스의 모든 클릭을 그 판이 삼켜 아래 그림을 끌 수 없다. 그래서 판은
+ * 그 자리에 다른 레이어가 없을 때만 잡힌다.
+ */
 export function pickLayerAt(scene: StageScene, x: number, y: number): string | null {
+  let backdrop: string | null = null
   for (const shape of scene.shapes) {
     if (shape.locked) continue
-    if (pointInQuad(shape.quad, x, y)) return shape.layerId
+    if (!pointInQuad(shape.quad, x, y)) continue
+    if (shape.backdrop !== true) return shape.layerId
+    backdrop ??= shape.layerId
   }
-  return null
+  return backdrop
 }
 
 // ---------------------------------------------------------------------------
@@ -204,10 +224,12 @@ export function readTranslatePx(
   layer: Layer,
   frame: number,
 ): StagePoint {
+  const local = layerLocalFrames(layer, frame, doc.timeline.durationFrames).localFrame
   const read = (prop: 'translateX' | 'translateY'): number => {
     const track = layer.tracks.find((t) => t.prop === prop)
     if (!track) return 0
-    const raw = evalTrack(track, frame)
+    // 화면이 그리는 것과 같은 프레임에서 읽는다. 배수나 왕복이 걸려 있으면 다르다.
+    const raw = evalTrack(track, local)
     if (raw === undefined) return 0
     return raw * unitScale(prop, track.unit, doc.canvas)
   }

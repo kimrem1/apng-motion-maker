@@ -346,7 +346,11 @@ export function QuickCrop({ open, assetId, onClose, onDone }: QuickCropProps) {
         aria-labelledby="mm-quickcrop-title"
         tabIndex={-1}
         onKeyDown={(e) => {
-          if (e.key === 'Escape' && !disabled) onClose()
+          if (e.key === 'Escape' && !disabled) {
+            // 전역 Esc(선택 해제)가 같은 키로 함께 실행되지 않게 한다.
+            e.preventDefault()
+            onClose()
+          }
         }}
       >
         <header className="mm-modal-head">

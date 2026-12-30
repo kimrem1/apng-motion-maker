@@ -48,6 +48,8 @@ export function AddLayerMenu({
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
+  /** errors 중 실제로 못 넣은 것의 수. 나머지는 넣었지만 알려 둘 것(경고)이다. */
+  const [failedCount, setFailedCount] = useState(0)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
 
   async function handleFiles(fileList: FileList | null): Promise<void> {
@@ -61,6 +63,7 @@ export function AddLayerMenu({
     setProgress({ done: 0, total: files.length })
 
     const failures: string[] = []
+    let failed = 0
     const added: string[] = []
 
     for (let i = 0; i < files.length; i += 1) {
@@ -70,6 +73,7 @@ export function AddLayerMenu({
 
       if (!isSupportedImageFile(file)) {
         failures.push(`${shown}: 지원하지 않는 형식입니다.`)
+        failed += 1
         setProgress({ done: i + 1, total: files.length })
         continue
       }
@@ -85,6 +89,7 @@ export function AddLayerMenu({
         if (imported.warning) failures.push(`${shown}: ${imported.warning}`)
       } catch (err) {
         failures.push(`${shown}: ${toErrorMessage(err)}`)
+        failed += 1
       }
       setProgress({ done: i + 1, total: files.length })
     }
@@ -99,6 +104,7 @@ export function AddLayerMenu({
     setBusy(false)
     setProgress(null)
     setErrors(failures)
+    setFailedCount(failed)
   }
 
   const busyLabel =
@@ -132,7 +138,9 @@ export function AddLayerMenu({
 
       {errors.length > 0 ? (
         <div className="mm-lyr-errors" role="alert">
-          <p className="mm-lyr-errors-head">{errors.length}개를 넣지 못했습니다.</p>
+          <p className="mm-lyr-errors-head">
+            {failedCount > 0 ? `${failedCount}개를 넣지 못했습니다.` : '넣었습니다. 확인할 점이 있습니다.'}
+          </p>
           <ul>
             {errors.map((message) => (
               <li key={message}>{message}</li>

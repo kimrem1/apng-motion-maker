@@ -64,7 +64,66 @@ export interface NumberFieldProps {
    * (예: 재생 중 인스펙터 편집이 매 프레임 다른 키를 만드는 문제) 이 쓴다.
    */
   onEditStart?(): void
-  onEditEnd?(): void
+  /**
+   * valid 는 칸을 떠날 때 적혀 있던 글자가 숫자였는가다. 칸을 지우고 나갔으면 false 다.
+   * 편집이 끝날 때 한 번만 확정하는 쪽(캔버스 폭/높이)이 이걸 보고, 지우는 도중에
+   * 지나간 중간 값("800" 을 지우다 남은 "8")을 확정하지 않는다.
+   */
+  onEditEnd?(valid: boolean): void
+}
+
+/**
+ * 라벨 없는 숫자 입력. 이펙트 줄처럼 자기 라벨을 따로 그리는 곳에서 쓴다.
+ *
+ * value 를 input 에 그대로 묶으면 칸을 비울 수 없다. 빈 문자열이 0 으로 읽혀 최소값으로
+ * 잘린 뒤 곧바로 칸에 되돌아오므로, "3" 을 지우고 "5" 를 치려 하면 "15" 나 "35" 가 된다.
+ * 그래서 편집 중에는 초안을 따로 들고, 숫자로 읽힐 때만 값을 올린다.
+ */
+export function DraftNumberInput({
+  value,
+  onChange,
+  ...rest
+}: {
+  value: number
+  onChange(next: number): void
+  id?: string
+  className?: string
+  min?: number
+  max?: number
+  step?: number
+  disabled?: boolean
+  title?: string
+}) {
+  const [draft, setDraft] = useState(() => formatNumber(value, 4))
+  const [editing, setEditing] = useState(false)
+
+  useEffect(() => {
+    if (!editing) setDraft(formatNumber(value, 4))
+  }, [value, editing])
+
+  return (
+    <input
+      {...rest}
+      type="number"
+      inputMode="decimal"
+      value={draft}
+      onFocus={() => setEditing(true)}
+      onBlur={() => {
+        setEditing(false)
+        setDraft(formatNumber(value, 4))
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
+      }}
+      onChange={(e) => {
+        const raw = e.target.value
+        setDraft(raw)
+        if (raw.trim() === '') return
+        const parsed = Number(raw)
+        if (Number.isFinite(parsed)) onChange(parsed)
+      }}
+    />
+  )
 }
 
 export function NumberField({
@@ -111,8 +170,9 @@ export function NumberField({
           }}
           onBlur={() => {
             setEditing(false)
+            const valid = draft.trim() !== '' && Number.isFinite(Number(draft))
             setDraft(formatNumber(value))
-            onEditEnd?.()
+            onEditEnd?.(valid)
           }}
           onKeyDown={(e) => {
             // number 입력은 Enter 로 블러되지 않는다. 편집이 끝날 때만 확정하는 쪽

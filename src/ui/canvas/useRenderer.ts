@@ -333,7 +333,14 @@ export function useRenderer(): UseRendererResult {
 
     // 기준점만 여기서 잡고, 이후 프레임은 전부 절대 시간으로 다시 계산한다.
     const d = docRef.current
-    startMsRef.current = performance.now() - (frameRef.current / d.timeline.fps) * 1000
+    /*
+     * "한 번만" 은 마지막 프레임에 묶인다. 끝에서 재생을 누르면 기준점이 끝에 잡혀
+     * 영영 마지막 프레임만 그린다. 끝에 서 있으면 처음부터 다시 돈다.
+     */
+    const atEnd =
+      d.timeline.loop.mode === 'once' && frameRef.current >= d.timeline.durationFrames - 1
+    const startFrame = atEnd ? 0 : frameRef.current
+    startMsRef.current = performance.now() - (startFrame / d.timeline.fps) * 1000
     publishedAtRef.current = 0
     // 아직 publish 한 것이 없다. 시작 시점의 스토어 값을 기준으로 삼아야
     // 짧은 재생(publish 전 정지)에서도 외부 쓰기를 구별할 수 있다.

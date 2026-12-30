@@ -167,7 +167,12 @@
  * 같은 값(남은 높이 전부 + min-height 0 + 윗선)을 여기서 다시 준다.
  */
 .mm-left-dock > .mm-dock-panels {
-  flex: 1 1 auto;
+  /*
+   * 기준 높이는 0 이어야 한다. auto 면 갤러리의 내용 높이(수천 px)가 기준이 되어
+   * 도크가 넘치고, 넘친 만큼을 레이어 창과 나눠 줄이느라 레이어 창이 항상 최소
+   * 높이(120px)로 눌린다. 레이어 한 줄도 다 보이지 않는다.
+   */
+  flex: 1 1 0;
   min-height: 0;
   border-top: 1px solid var(--border);
 }

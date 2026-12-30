@@ -380,7 +380,8 @@ function normalizeModifier(raw: unknown, bag: WarningBag): Modifier | null {
     type: raw.type as ModifierType,
     target: raw.target as ModifierTarget,
     blendOp: pick(raw.blendOp, COMPOSITES, 'add'),
-    seed: int(raw.seed, 1, 0, 0x7fffffff),
+    // 프리셋이 심는 시드는 32비트 부호 없는 값이다. 2^31 에서 자르면 다시 열 때 무늬가 바뀐다.
+    seed: int(raw.seed, 1, 0, 0xffffffff),
     amplitude: num(raw.amplitude, 0, -1e6, 1e6),
     // sine 은 정수 주기여야 심리스 루프가 된다.
     cycles: num(raw.cycles, 1, 0, 1000),
@@ -432,7 +433,7 @@ function normalizeEffect(
     type,
     // 모르는 효과는 지우지 않는다. 껐다가, 나중 버전에서 그대로 다시 켤 수 있게 남긴다.
     enabled: known0 ? bool(raw.enabled, true) : false,
-    seed: int(raw.seed, 1, 1, 0x7fffffff),
+    seed: int(raw.seed, 1, 1, 0xffffffff),
     holdFrames: int(raw.holdFrames, 1, 1, FRAMES_MAX),
     requiresHistory: bool(raw.requiresHistory, false),
     params,

@@ -212,6 +212,12 @@ svg {
 }
 
 .mm-scroll {
+  /*
+   * 기준 상자가 되어야 한다. 안에 든 .mm-visually-hidden 은 position: absolute 인데,
+   * 기준이 되는 조상이 없으면 스크롤 영역을 빠져나가 문서 높이를 늘린다. 그러면
+   * 입력 칸에 포커스가 갈 때 화면 전체가 위로 밀리고 아래가 까맣게 빈다.
+   */
+  position: relative;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -436,6 +442,24 @@ svg {
 
 .mm-input-wrap:has(.mm-input-suffix) .mm-input {
   padding-right: 26px;
+}
+
+/*
+ * 단위가 붙은 숫자 칸은 증감 화살표를 숨긴다.
+ *
+ * 화살표는 단위 글자 자리 바로 왼쪽에 15px 를 차지한다. 스톱워치와 키프레임 버튼이
+ * 붙어 칸이 좁아지면 숫자가 잘리고("138."), 칸 한가운데를 눌러도 화살표에 맞아
+ * 커서가 놓이는 대신 값이 1 씩 올라간다. 위아래 화살표 키는 그대로 동작한다.
+ */
+.mm-input-wrap:has(.mm-input-suffix) .mm-input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.mm-input-wrap:has(.mm-input-suffix) .mm-input[type='number']::-webkit-inner-spin-button,
+.mm-input-wrap:has(.mm-input-suffix) .mm-input[type='number']::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
 }
 
 .mm-checkbox {

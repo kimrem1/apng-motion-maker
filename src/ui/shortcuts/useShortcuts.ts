@@ -62,6 +62,29 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return el.isContentEditable === true
 }
 
+/** 글자를 받지 않는 input 종류. 여기서는 Ctrl+Z 가 "방금 친 글자 되돌리기" 일 수 없다. */
+const NON_TEXT_INPUT = new Set(['range', 'checkbox', 'radio', 'color', 'button', 'submit', 'reset', 'file'])
+
+/**
+ * 글자를 실제로 입력받는 자리인가. isEditableTarget 보다 좁다.
+ * 슬라이더, 체크박스, 라디오, 색상 칸, 셀렉트는 포커스는 받지만 글자를 받지 않는다.
+ */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  const el = asElement(target)
+  if (!el) return false
+  if (el.tagName === 'TEXTAREA') return true
+  if (el.tagName === 'INPUT') {
+    const type = ((el as HTMLInputElement).type ?? 'text').toLowerCase()
+    return !NON_TEXT_INPUT.has(type)
+  }
+  return el.isContentEditable === true
+}
+
+function isRangeInput(target: EventTarget | null): boolean {
+  const el = asElement(target)
+  return el?.tagName === 'INPUT' && ((el as HTMLInputElement).type ?? '').toLowerCase() === 'range'
+}
+
 /** 포커스된 위젯이 이 키를 직접 쓰는가. */
 function widgetConsumes(event: KeyboardEvent, key: string): boolean {
   const el = asElement(event.target)
@@ -93,10 +116,22 @@ export function contextAllows(binding: string, event: KeyboardEvent): boolean {
   const { key } = parseBinding(binding)
 
   if (isEditableTarget(event.target)) {
-    // 입력 중에는 단일 문자 / 화살표 / Space 를 전부 텍스트 쪽에 넘긴다.
-    if (!needsPlatformMod(binding)) return false
-    // Ctrl+Z 는 입력 필드 안에서 "방금 친 글자 되돌리기" 여야 한다.
-    if (key.length === 1 && BROWSER_RESERVED.has(key.toLowerCase())) return false
+    const textEntry = isTextEntryTarget(event.target)
+    if (!needsPlatformMod(binding)) {
+      /*
+       * 입력 중에는 단일 문자 / 화살표 / Space 를 전부 위젯 쪽에 넘긴다.
+       * 슬라이더의 Space 만 예외다. 슬라이더는 Space 를 쓰지 않는데, 세기나 불투명도를
+       * 끌고 난 뒤 포커스가 거기 남아 재생 토글이 죽는다.
+       */
+      const lower = key.toLowerCase()
+      return !textEntry && isRangeInput(event.target) && (lower === 'space' || lower === ' ')
+    }
+    /*
+     * Ctrl+Z 는 글자 입력 칸 안에서만 "방금 친 글자 되돌리기" 다.
+     * 슬라이더 / 체크박스 / 셀렉트에는 되돌릴 글자가 없다. 여기까지 양보하면 슬라이더를
+     * 움직인 직후의 Ctrl+Z 가 아무 일도 하지 않는다 (Ctrl+Y 만 통하던 상태였다).
+     */
+    if (textEntry && key.length === 1 && BROWSER_RESERVED.has(key.toLowerCase())) return false
     return true
   }
 

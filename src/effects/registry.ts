@@ -87,6 +87,11 @@ const CATEGORY_BY_ID: Record<string, EffectCategory> = {
   'fx.grade': 'color',
   'fx.posterize': 'color',
   'fx.vignette': 'color',
+  'fx.hue': 'color',
+  // 외곽선 / 광채 / 그림자는 형태를 꾸미는 일이다. 색을 고르는 곳에서 찾는다.
+  'fx.outline': 'color',
+  'fx.glow': 'color',
+  'fx.shadow': 'color',
 }
 
 // ---------------------------------------------------------------------------

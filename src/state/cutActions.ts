@@ -131,14 +131,18 @@ export function setCutFrames(cutId: string, frames: number): void {
 export function setCutCross(cutId: string, crossFrames: number): void {
   const doc = useDocumentStore.getState().doc
   const cuts = cutsOf(doc)
-  const target = cuts.find((c) => c.id === cutId)
+  const index = cuts.findIndex((c) => c.id === cutId)
+  const target = cuts[index]
   if (!target) return
   const apply = (cross: number): CutSpec[] =>
     cuts.map((c) => (c.id === cutId ? { ...c, crossFrames: cross } : c))
-  let want = Math.max(0, Math.min(target.frames - 1, Math.round(crossFrames)))
+  // 앞 컷보다 길게 겹칠 수 없다 (core/cuts.ts cutRanges 와 같은 상한).
+  const prev = cuts[index - 1]
+  const limit = Math.max(0, Math.min(target.frames - 1, prev ? prev.frames - 1 : 0))
+  let want = Math.max(0, Math.min(limit, Math.round(crossFrames)))
   // 겹침을 줄이면 총 길이가 늘어난다. 예산을 넘기면 겹침 하한을 올려 막는다.
   const overflow = rawTotalFrames(apply(want)) - FRAMES_MAX
-  if (overflow > 0) want = Math.min(target.frames - 1, want + overflow)
+  if (overflow > 0) want = Math.min(limit, want + overflow)
   writeCuts('컷 전환 변경', apply(want), `cutCross:${cutId}`)
 }
 

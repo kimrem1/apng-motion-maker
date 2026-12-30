@@ -609,3 +609,96 @@ describe('광택 / 번지는 빛 / 잔상', () => {
     }
   })
 })
+
+describe('외곽선 / 외곽 광채 / 그림자 / 색조 돌리기', () => {
+  const def = (id: string): EffectDef => EFFECT_BY_ID.get(id)!
+  const withParams = (d: EffectDef, frame: number, params: Record<string, number>): EffectEvalContext => {
+    const ctx = contextFor(d, frame)
+    return { ...ctx, params: { ...ctx.params, ...params } }
+  }
+
+  it('네 종이 카탈로그에 있다', () => {
+    for (const id of ['fx.outline', 'fx.glow', 'fx.shadow', 'fx.hue']) {
+      expect(def(id), id).toBeDefined()
+      expect(def(id).stage, id).toBe('C')
+      expect(effectCategory(def(id)), id).toBe('color')
+    }
+  })
+
+  it('형태 밖에 그리는 셋은 알파를 바꾸고 융합하지 않는다', () => {
+    // 셋 다 이웃 픽셀의 알파를 읽는다. 융합하면 앞 조각의 결과가 아니라 스테이지
+    // 입력을 읽게 되어, 흐린 뒤에 두른 외곽선이 흐리기 전 형태를 따라간다.
+    for (const id of ['fx.outline', 'fx.glow', 'fx.shadow']) {
+      expect(def(id).preservesAlpha, id).toBe(false)
+      expect(def(id).fusable, id).toBe(false)
+    }
+    // 색조는 자기 픽셀의 색만 돌린다.
+    expect(def('fx.hue').preservesAlpha).toBe(true)
+    expect(def('fx.hue').fusable ?? true).toBe(true)
+  })
+
+  it('외곽선 다음에 광채, 그다음에 그림자다', () => {
+    // 이 순서라야 광채가 외곽선까지 감싸고, 그림자가 그 전부의 실루엣을 따른다.
+    const order = byStage('C').map((d) => d.id)
+    expect(order.indexOf('fx.outline')).toBeLessThan(order.indexOf('fx.glow'))
+    expect(order.indexOf('fx.glow')).toBeLessThan(order.indexOf('fx.shadow'))
+    // 색을 바꾸는 것은 형태를 두르기 전에 끝나 있어야 외곽선 색이 같이 돌지 않는다.
+    expect(order.indexOf('fx.hue')).toBeLessThan(order.indexOf('fx.outline'))
+  })
+
+  it('색조 순환은 루프 끝에서 정확히 제자리로 온다', () => {
+    const hue = def('fx.hue')
+    for (const cycles of [-2, 1, 3]) {
+      const at = (frame: number): number =>
+        uniformsOf(hue, withParams(hue, frame, { cycles, shift: 30 }))['u_fx_hue_angle'] as number
+      const turns = (at(24) - at(0)) / (2 * Math.PI)
+      expect(turns).toBeCloseTo(cycles, 9)
+    }
+  })
+
+  it('색조 순환을 끄면 움직이지 않는다', () => {
+    const hue = def('fx.hue')
+    const at = (frame: number): number =>
+      uniformsOf(hue, withParams(hue, frame, { cycles: 0, shift: 90 }))['u_fx_hue_angle'] as number
+    expect(at(0)).toBeCloseTo(Math.PI / 2, 9)
+    expect(at(11)).toBe(at(0))
+  })
+
+  it('광채 맥박은 기본이 꺼짐이고, 켜면 루프를 닫는다', () => {
+    const glow = def('fx.glow')
+    const pulse = (frame: number, params: Record<string, number>): number =>
+      uniformsOf(glow, withParams(glow, frame, params))['u_fx_glow_pulse'] as number
+    for (const f of [0, 5, 23]) expect(pulse(f, {})).toBe(1)
+
+    const on = { pulse: 2, pulseDepth: 0.6 }
+    expect(pulse(0, on)).toBeCloseTo(1, 9)
+    expect(pulse(24, on)).toBeCloseTo(pulse(0, on), 9)
+    // 가장 어두운 순간에도 1 - 깊이 아래로 내려가지 않는다.
+    for (let f = 0; f < 24; f += 1) {
+      expect(pulse(f, on)).toBeGreaterThanOrEqual(0.4 - 1e-9)
+      expect(pulse(f, on)).toBeLessThanOrEqual(1 + 1e-9)
+    }
+    expect(pulse(6, on)).toBeCloseTo(0.4, 9)
+  })
+
+  it('그림자 각도는 화면 기준이다 (90도가 아래)', () => {
+    // 패스의 uv 는 y 가 위로 자란다. 그대로 쓰면 90도가 위로 떨어진다.
+    const shadow = def('fx.shadow')
+    const offset = (angle: number): readonly number[] =>
+      uniformsOf(shadow, withParams(shadow, 0, { angle, distance: 10 }))['u_fx_shadow_offset'] as readonly number[]
+    expect(offset(0)[0]).toBeCloseTo(10, 9)
+    expect(offset(0)[1]).toBeCloseTo(0, 9)
+    expect(offset(90)[0]).toBeCloseTo(0, 9)
+    expect(offset(90)[1]).toBeCloseTo(-10, 9)
+  })
+
+  it('표본 수는 셰이더 반복 상한을 넘지 않는다', () => {
+    for (const id of ['fx.glow', 'fx.shadow']) {
+      const d = def(id)
+      const name = id === 'fx.glow' ? 'u_fx_glow_taps' : 'u_fx_shadow_taps'
+      const taps = uniformsOf(d, withParams(d, 0, { taps: 9999 }))[name] as number
+      expect(taps, id).toBeLessThanOrEqual(48)
+      expect(Number.isInteger(taps), id).toBe(true)
+    }
+  })
+})

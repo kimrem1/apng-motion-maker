@@ -30,8 +30,28 @@ import {
 } from './config'
 import { TAU, clamp, fsin, hexToRgb, num, smoothstep } from './util'
 import { SpriteCache, hexPath } from './sprites'
+import {
+  easeOutBack,
+  groundAt,
+  towardAt,
+  wrapDraw,
+  type BaseP,
+  type CausticBuf,
+  type Env,
+  type FrameK,
+  type RGB,
+  type RadP,
+  type Renderer,
+} from './shared'
+import {
+  EXTRA_CYCLE_FIELDS,
+  EXTRA_RENDER,
+  buildExtraParticles,
+  type ExtraParticle,
+} from './extra'
 
 export { BASE_T }
+export type { BaseP, RGB }
 
 // ---------- 원근 크기 분포 ----------
 // u1,u2 ∈ [0,1) 균등난수 → sr ∈ [0,1]  (0 = 가장 작음/멀리, 1 = 가장 큼/가까이)
@@ -47,8 +67,6 @@ export function sizeRank(u1: number, u2: number, dist: number): number {
 }
 
 // ---------- 색: 팔레트 × 밝기/색온도 7단계 틴트 테이블 ----------
-export type RGB = [number, number, number]
-
 export function resolvePalette(spec: ParticleSpec): RGB[] {
   if (spec.colorMode === 'single') return [hexToRgb(spec.single)]
   const preset = PALETTES[spec.palette]
@@ -90,16 +108,6 @@ export function buildTints(
 }
 
 // ---------- 입자 타입 ----------
-export interface BaseP {
-  sr: number
-  ci: number
-  ti: number
-  bv: number
-}
-interface RadP {
-  th: number
-  r0: number
-}
 export interface RainP extends BaseP, RadP {
   x: number; op: number; loops: number; phase: number; spanJ: number
   swF: number; swC: number; swP: number
@@ -157,6 +165,7 @@ export interface BloomP extends BaseP {
 export type Particle =
   | RainP | SnowP | DustP | FlareP | SparkleP | PetalP
   | FogP | FireflyP | BokehP | RippleP | CausticP | BloomP
+  | ExtraParticle
 
 /** 루프당 반드시 정수 사이클이어야 하는 필드 (이음매 검증용) */
 export const CYCLE_FIELDS: Record<EffectKey, string[]> = {
@@ -172,6 +181,7 @@ export const CYCLE_FIELDS: Record<EffectKey, string[]> = {
   ripple: ['cyc'],
   caustic: ['n'],
   bloom: ['cyc', 'rotCyc', 'swC'],
+  ...EXTRA_CYCLE_FIELDS,
 }
 
 // ---------- 입자 정의(시드 고정 · 모든 주기는 정수라 무한 루프 유지) ----------
@@ -329,6 +339,10 @@ export function buildParticles(spec: ParticleSpec): Particle[] {
         op: 0.7 + rnd() * 0.3, sr, ci: CI(), ti: TI(), bv: 0,
       })
     }
+  } else {
+    // 뒤에 들어온 효과들. 난수 스트림과 헬퍼를 그대로 넘긴다 (extra.ts).
+    const extra = buildExtraParticles(spec, { rnd, N, SR, CI, TI, pick, RAD })
+    if (extra) for (const q of extra) P.push(q)
   }
   // 입자별 흐림 제비뽑기. 색 틴트(TL)와 같은 이유로 단계를 끊는다 —
   // 연속값이면 입자마다 다른 스프라이트가 생겨 캐시가 무의미해진다.
@@ -340,103 +354,10 @@ export function buildParticles(spec: ParticleSpec): Particle[] {
   return P
 }
 
-// ---------- 시점(원근) 변환 ----------
-interface TowardOut {
-  x: number
-  y: number
-  g: number
-  f: number
-  hz: number
-}
-// toward: u 0(소실점=멀리) → 1(카메라 통과). 등속 접근의 원근 투영 = 지수 성장.
-// 소실점 부근은 지수 곡선 탓에 입자가 한 점에 뭉친다. K.hole > 0 이면 그 둘레를
-// 부드럽게 지우고(f), 지운 자리 바깥까지 초점이 덜 맞은 듯 번지게(hz) 한다.
-function towardAt(p: RadP, u: number, K: FrameK): TowardOut {
-  const k = 2.4 + 5.2 * K.persp
-  const g = Math.exp(k * (u - 1))
-  const rad = K.diag * 0.82 * g * (0.40 + 0.60 * p.r0)
-  const o: TowardOut = { x: K.vx + Math.cos(p.th) * rad, y: K.vy + Math.sin(p.th) * rad, g, f: 1, hz: 0 }
-  if (K.hole > 0) {
-    const R = K.hole * K.diag * 0.15 // 비워둘 반지름
-    o.f = smoothstep(R * 0.28, R, rad) // 안쪽은 완전히 비고 가장자리에서 살아난다
-    // 구멍 밖까지 번져 초점이 서서히 맞는다. 단계를 끊어 스프라이트를 나눠 쓰게 한다.
-    o.hz = Math.round((1 - smoothstep(R * 0.5, R * 2.6, rad)) * 4) / 4
-  }
-  return o
-}
-// ground: gz 0(지평선) → 1(화면 앞). s = 화면상 축척.
-// 가로는 vx를 중심으로 펼친다 — 0.5면 화면 한가운데다.
-function groundAt(gx: number, gz: number, K: FrameK): { x: number; y: number; s: number } {
-  const hy = K.vy
-  const gp = 0.35 + 2.2 * K.persp
-  const s = Math.pow(clamp(gz, 0, 1), gp)
-  return { x: K.vx + (gx - 0.5) * K.W, y: hy + (K.H - hy) * s, s: 0.05 + 0.95 * s }
-}
-// 가로로 순환하는 입자를 화면 경계에서 두 번 그려 끊김 방지
-function wrapDraw(
-  ctx: CanvasRenderingContext2D,
-  spr: HTMLCanvasElement,
-  x: number,
-  y: number,
-  W: number,
-  dw?: number,
-  dh?: number,
-): void {
-  const w = dw || spr.width
-  const h = dh || spr.height
-  const hx = Math.max(w, h) / 2 + 1
-  ctx.drawImage(spr, x - w / 2, y - h / 2, w, h)
-  if (x < hx) ctx.drawImage(spr, x + W - w / 2, y - h / 2, w, h)
-  else if (x > W - hx) ctx.drawImage(spr, x - W - w / 2, y - h / 2, w, h)
-}
-
-// ---------- 프레임 컨텍스트 ----------
-interface FrameK {
-  W: number
-  H: number
-  t: number
-  scale: number
-  om: number
-  lo: number
-  hi: number
-  ds: number
-  view: string
-  vx: number
-  vy: number
-  persp: number
-  tilt: number
-  diag: number
-  hole: number
-  dim: (sr: number) => number
-  gustX: (sr: number) => number
-  col: (p: BaseP) => string
-  blurF: (p: BaseP) => number
-  blurPx: (p: BaseP, px: number) => number
-  haze: (hz: number, px: number) => number
-}
-
-interface CausticBuf {
-  buf: HTMLCanvasElement | null
-  g: CanvasRenderingContext2D | null
-  img: ImageData | null
-  w: number
-  h: number
-}
-
-interface Env {
-  S: ParticleSpec
-  P: Particle[]
-  tints: RGB[]
-  tintCss: string[]
-  sp: SpriteCache
-  caus: CausticBuf
-  K: FrameK
-}
-
-type Renderer = (ctx: CanvasRenderingContext2D, env: Env) => void
-
 // ---------- 효과별 렌더러 ----------
 const RENDER: Record<EffectKey, Renderer> = {
+  ...EXTRA_RENDER,
+
   rain(ctx, env) {
     const { S, sp, K } = env
     const P = env.P as RainP[]
@@ -1176,13 +1097,6 @@ const RENDER: Record<EffectKey, Renderer> = {
       ctx.restore()
     }
   },
-}
-
-const easeOutBack = (x: number): number => {
-  const c1 = 1.70158
-  const c3 = c1 + 1
-  const q = x - 1
-  return 1 + c3 * q * q * q + c1 * q * q
 }
 
 function drawFlower(

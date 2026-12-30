@@ -39,6 +39,7 @@
  */
 
 import type { EffectDef, EffectUniformContext } from '@/effects/types.ts'
+import { STYLE_COLOR_EFFECTS, STYLE_SHAPE_EFFECTS } from './style.ts'
 
 // ---------------------------------------------------------------------------
 // 로컬 헬퍼
@@ -1294,12 +1295,20 @@ const bloom: EffectDef = {
   ],
 }
 
+/*
+ * 이 순서가 곧 C 스테이지의 적용 순서다 (passGraph.ts).
+ * 색조는 색 보정 바로 뒤다. 외곽선 / 광채 / 그림자는 그림 자체의 손질(흐림, 빛, 광택)이
+ * 끝난 뒤에 두른다. 그래야 테두리가 함께 흐려지지 않는다. 그림자가 맨 뒤라
+ * 외곽선과 광채까지 포함한 실루엣의 그림자가 진다.
+ */
 export const FINISH_EFFECTS: EffectDef[] = [
   grade,
+  ...STYLE_COLOR_EFFECTS,
   gradient,
   blur,
   bloom,
   shine,
+  ...STYLE_SHAPE_EFFECTS,
   trail,
   lensChroma,
   dirBlur,

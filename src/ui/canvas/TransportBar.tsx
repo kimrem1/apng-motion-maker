@@ -168,9 +168,12 @@ function LockIcon({ locked }: { locked: boolean }): ReactNode {
 function DurationInput({
   value,
   onCommit,
+  lockedReason,
 }: {
   value: number
   onCommit(next: number): void
+  /** 있으면 칸을 잠그고 이 말을 툴팁으로 보여 준다. */
+  lockedReason?: string
 }): ReactNode {
   const shown = String(value)
   const [draft, setDraft] = useState(shown)
@@ -188,19 +191,26 @@ function DurationInput({
       max={FRAMES_MAX}
       step={1}
       value={draft}
+      disabled={lockedReason !== undefined}
+      title={lockedReason}
       onFocus={() => setEditing(true)}
       onBlur={() => {
         setEditing(false)
         setDraft(shown)
         lastRef.current = shown
+        /*
+         * 확정은 칸을 떠날 때 한 번만 한다. 글자마다 올리면 "100" 을 치는 동안 길이가
+         * 2 -> 10 -> 100 으로 지나가고, 그 사이에 재생 헤드가 앞으로 끌려오며
+         * 미리보기가 깜빡인다.
+         */
+        if (draft.trim() === '') return
+        const n = Number(draft)
+        if (Number.isFinite(n) && Math.round(n) !== value) onCommit(n)
       }}
-      onChange={(e) => {
-        const raw = e.target.value
-        setDraft(raw)
-        if (raw.trim() === '') return
-        const n = Number(raw)
-        if (Number.isFinite(n)) onCommit(n)
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur()
       }}
+      onChange={(e) => setDraft(e.target.value)}
     />
   )
 }
@@ -219,6 +229,9 @@ export function TransportBar(): ReactNode {
   const fps = useDocumentStore((s) => s.doc.timeline.fps)
   const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
   const durationPinned = useDocumentStore((s) => s.doc.timeline.durationPinned === true)
+  // 컷이 여러 개인 문서의 길이는 컷 길이의 합이다. 여기서 따로 바꾸면 컷과 어긋나고,
+  // 다음에 컷을 만질 때 말없이 합계로 되돌아간다.
+  const cutCount = useDocumentStore((s) => s.doc.cuts?.length ?? 0)
   const loopMode = useDocumentStore((s) => s.doc.timeline.loop.mode)
   const setFps = useDocumentStore((s) => s.setFps)
   const setDurationFrames = useDocumentStore((s) => s.setDurationFrames)
@@ -280,7 +293,13 @@ export function TransportBar(): ReactNode {
 
         <label className="transport__field">
           <span className="mm-field-label">길이</span>
-          <DurationInput value={durationFrames} onCommit={setDurationFrames} />
+          <DurationInput
+            value={durationFrames}
+            onCommit={setDurationFrames}
+            lockedReason={
+              cutCount > 1 ? '컷이 여러 개면 전체 길이는 컷 길이의 합입니다. 컷 패널에서 바꾸세요.' : undefined
+            }
+          />
           <span className="mm-field-label">프레임</span>
           {/*
             길이 고정. 길이를 직접 입력하면 자동으로 잠긴다. 잠긴 동안 모션/도형의

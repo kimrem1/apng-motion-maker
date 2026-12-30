@@ -13,7 +13,8 @@ import { mulberry32 } from '@/core/rng.ts'
 import type { Layer } from '@/core/types.ts'
 import {
   CFG,
-  EFFECTS,
+  EFFECT_GROUPS,
+  HOLD_MAX,
   PALETTES,
   VIEW_NAME,
   VIEW_NOTE,
@@ -155,7 +156,7 @@ export function ParticleSection({ layer }: { layer: Layer }) {
         <SelectField
           label="효과"
           value={spec.effect}
-          options={EFFECTS.map((e) => ({ value: e, label: CFG[e].name }))}
+          options={EFFECT_GROUPS.flatMap((g) => g.keys).map((e) => ({ value: e, label: CFG[e].name }))}
           disabled={locked}
           ariaLabel="파티클 효과 종류"
           onChange={(e: EffectKey) =>
@@ -199,7 +200,7 @@ export function ParticleSection({ layer }: { layer: Layer }) {
         {vis.size ? (
           <>
             <Slider
-              label="작은 입자 크기"
+              label={vis.sizeLabel[0]}
               value={spec.sizeMin}
               min={0.03}
               max={3}
@@ -208,7 +209,7 @@ export function ParticleSection({ layer }: { layer: Layer }) {
               onChange={(v) => patch({ sizeMin: v, sizeMax: Math.max(v, spec.sizeMax) }, 'size')}
             />
             <Slider
-              label="큰 입자 크기"
+              label={vis.sizeLabel[1]}
               value={spec.sizeMax}
               min={0.03}
               max={3}
@@ -254,6 +255,22 @@ export function ParticleSection({ layer }: { layer: Layer }) {
         />
 
         <Slider
+          label="끊어 찍기"
+          value={spec.hold}
+          min={1}
+          max={HOLD_MAX}
+          step={1}
+          fmt={(v) => (v <= 1 ? '끔' : `${Math.round(v)}컷`)}
+          note={
+            spec.hold > 1
+              ? `${spec.hold}프레임마다 한 번씩만 움직입니다. 손그림 애니메이션처럼 툭툭 끊깁니다.`
+              : undefined
+          }
+          disabled={locked}
+          onChange={(v) => patch({ hold: Math.round(v) }, 'hold')}
+        />
+
+        <Slider
           label="투명도"
           value={spec.opacityMul}
           min={0.05}
@@ -262,6 +279,30 @@ export function ParticleSection({ layer }: { layer: Layer }) {
           disabled={locked}
           onChange={(v) => patch({ opacityMul: v }, 'opacity')}
         />
+
+        {/* 평면에서도 자리가 있는 효과(광원, 터지는 자리 등). 시점 섹션과 같은 값을 쓴다. */}
+        {vis.origin ? (
+          <>
+            <Slider
+              label={vis.origin.x}
+              value={spec.viewX}
+              min={0}
+              max={1}
+              step={0.005}
+              disabled={locked}
+              onChange={(v) => patch({ viewX: v }, 'viewX')}
+            />
+            <Slider
+              label={vis.origin.y}
+              value={spec.viewY}
+              min={0}
+              max={1}
+              step={0.005}
+              disabled={locked}
+              onChange={(v) => patch({ viewY: v }, 'viewY')}
+            />
+          </>
+        ) : null}
 
         {vis.angle ? (
           <Slider

@@ -4,9 +4,21 @@
  */
 import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '@/core/rng'
-import { CFG, EFFECTS, PALETTES, defaultParticleSpec, normalizeParticleSpec } from '@/particles/config'
+import {
+  CFG,
+  EFFECTS,
+  EFFECT_GROUPS,
+  HOLD_MAX,
+  PALETTES,
+  applyQuickStyle,
+  defaultParticleSpec,
+  normalizeParticleSpec,
+  specVisibleControls,
+} from '@/particles/config'
 import { BASE_T, CYCLE_FIELDS, buildParticles, sizeRank } from '@/particles/engine'
-import { particleLoops } from '@/particles/frames'
+import { particleLoops, particlePhase } from '@/particles/frames'
+import { PARTICLE_SETS, particleSetSpec } from '@/particles/sets'
+import { flowOf, flowX, flowY, hash2 } from '@/particles/shared'
 
 describe('mulberry32', () => {
   // 알고리즘 정의(a|=0; a=a+0x6D2B79F5|0; …)에서 손으로 계산해 박아 둔 기대값.
@@ -166,14 +178,16 @@ describe('normalizeParticleSpec', () => {
 })
 
 describe('defaultParticleSpec', () => {
-  it('12개 효과 전부 CFG 기본값과 일치한다', () => {
+  it('모든 효과가 CFG 기본값과 일치한다', () => {
     for (const e of EFFECTS) {
       const s = defaultParticleSpec(e)
       const rec = s as unknown as Record<string, unknown>
       for (const [k, v] of Object.entries(CFG[e].def)) expect(rec[k], `${e}.${k}`).toBe(v)
       expect(s.effect).toBe(e)
       expect(s.seed).toBe(7)
-      expect(s.colorMode).toBe('single')
+      // 색종이처럼 여러 색이 본모습인 효과는 팔레트로 시작한다.
+      expect(s.colorMode).toBe(CFG[e].colorMode ?? 'single')
+      expect(s.palette).toBe(CFG[e].palette ?? '무지개')
       expect(s.single).toBe(CFG[e].color)
       // 정규화를 통과해도 그대로여야 기본값이 곧 합법 범위라는 뜻이다
       expect(normalizeParticleSpec(s)).toEqual(s)
@@ -187,5 +201,211 @@ describe('루프 길이', () => {
     // 문서 길이가 자연 루프 길이의 배수면 루프 수가 그 배수 그대로 나온다.
     expect(particleLoops({ speed: 1 }, 120, 20)).toBe(2)
     expect(particleLoops({ speed: 3 }, 40, 20)).toBe(2)
+  })
+})
+
+describe('효과 카탈로그', () => {
+  it('갤러리 묶음이 모든 효과를 정확히 한 번씩 담는다', () => {
+    const listed = EFFECT_GROUPS.flatMap((g) => g.keys)
+    expect([...listed].sort()).toEqual([...EFFECTS].sort())
+    expect(new Set(listed).size).toBe(listed.length)
+  })
+
+  it('기존 열두 효과의 순서와 이름이 그대로다 (저장 문서 호환)', () => {
+    expect(EFFECTS.slice(0, 12)).toEqual([
+      'rain', 'snow', 'dust', 'flare', 'sparkle', 'petal',
+      'fog', 'firefly', 'bokeh', 'ripple', 'caustic', 'bloom',
+    ])
+  })
+
+  it('기존 효과의 입자 배치가 바뀌지 않았다 (rnd 호출 순서가 곧 파일 포맷)', () => {
+    // 새 효과를 붙이면서 기존 분기의 난수 소비가 한 번이라도 달라지면 저장해 둔
+    // 문서의 배치가 통째로 바뀐다. 효과를 열여섯 개 더하기 전의 엔진에서 뽑아 둔
+    // 입자 배열의 체크섬이다 (시드 7, 기본값). 이 값이 바뀌면 옛 문서가 달라진다.
+    for (const [e, sum] of Object.entries(LEGACY_CHECKSUM)) {
+      const parts = buildParticles(defaultParticleSpec(e as keyof typeof LEGACY_CHECKSUM))
+      expect(fnv1a(JSON.stringify(parts)), e).toBe(sum)
+    }
+  })
+
+  it('빠른 스타일은 전부 슬라이더 범위 안의 값만 쓴다', () => {
+    // 범위를 벗어난 값은 정규화에서 잘린다. 그러면 버튼을 누른 직후와 문서를 다시
+    // 연 뒤의 그림이 달라진다.
+    for (const e of EFFECTS) {
+      for (const name of Object.keys(CFG[e].styles)) {
+        const styled = applyQuickStyle(defaultParticleSpec(e), name)
+        expect(normalizeParticleSpec(styled), `${e} / ${name}`).toEqual(styled)
+      }
+    }
+  })
+
+  it('빠른 스타일은 어느 스타일을 거쳐 왔든 같은 결과다 (색 구성까지)', () => {
+    for (const e of EFFECTS) {
+      const names = Object.keys(CFG[e].styles)
+      for (const a of names) {
+        for (const b of names) {
+          const direct = applyQuickStyle(defaultParticleSpec(e), b)
+          const via = applyQuickStyle(applyQuickStyle(defaultParticleSpec(e), a), b)
+          expect(via, `${e}: ${a} -> ${b}`).toEqual(direct)
+        }
+      }
+    }
+  })
+
+  it('모양 선택지가 있는 효과는 기본 모양이 그 안에 있다', () => {
+    for (const e of EFFECTS) {
+      const shape = CFG[e].shape
+      if (!shape) continue
+      expect(shape.opts.map((o) => o[0]), e).toContain(CFG[e].def.shape)
+    }
+  })
+
+  it('자리 슬라이더는 평면 시점에서만 나온다 (시점 섹션과 겹치지 않게)', () => {
+    expect(specVisibleControls('rays', 'flat').origin).not.toBeNull()
+    expect(specVisibleControls('snow', 'flat').origin).toBeNull()
+    expect(specVisibleControls('flock', 'toward').origin).toBeNull()
+  })
+})
+
+const LEGACY_CHECKSUM = {
+  rain: 'df911eca',
+  snow: '1f453984',
+  dust: 'abef3466',
+  flare: '55ec9674',
+  sparkle: 'ba1ffaad',
+  petal: '4e6668ed',
+  fog: '66dfff15',
+  firefly: '98a7efc7',
+  bokeh: 'b222ec1e',
+  ripple: '8bccfb67',
+  caustic: '859e176b',
+  bloom: '72574477',
+} as const
+
+/** 문자열 전체를 순서대로 훑는 FNV-1a. 값 하나, 순서 하나만 달라도 바뀐다. */
+function fnv1a(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+describe('끊어 찍기', () => {
+  it('1 이면 프레임을 그대로 쓴다', () => {
+    for (let f = 0; f < 24; f += 1) {
+      expect(particlePhase({ speed: 1, hold: 1 }, f, 24, 20)).toBe(particlePhase({ speed: 1 }, f, 24, 20))
+    }
+  })
+
+  it('2 이상이면 그 칸 수만큼 같은 그림을 붙든다', () => {
+    const at = (f: number): number => particlePhase({ speed: 1, hold: 3 }, f, 24, 20)
+    expect(at(0)).toBe(at(1))
+    expect(at(1)).toBe(at(2))
+    expect(at(3)).not.toBe(at(2))
+    expect(at(3)).toBe(at(5))
+  })
+
+  it('붙든 그림은 그 칸 첫 프레임의 그림이다 (새 그림을 지어내지 않는다)', () => {
+    for (let f = 0; f < 24; f += 1) {
+      const held = particlePhase({ speed: 1, hold: 2 }, f, 24, 20)
+      expect(held).toBe(particlePhase({ speed: 1 }, Math.floor(f / 2) * 2, 24, 20))
+    }
+  })
+
+  it('정규화가 1..HOLD_MAX 정수로 맞춘다', () => {
+    expect(normalizeParticleSpec({ effect: 'snow' }).hold).toBe(1)
+    expect(normalizeParticleSpec({ effect: 'snow', hold: 2.4 }).hold).toBe(2)
+    expect(normalizeParticleSpec({ effect: 'snow', hold: 99 }).hold).toBe(HOLD_MAX)
+    expect(normalizeParticleSpec({ effect: 'snow', hold: -3 }).hold).toBe(1)
+    expect(normalizeParticleSpec({ effect: 'snow', hold: 'x' }).hold).toBe(1)
+  })
+})
+
+describe('연출 묶음', () => {
+  it('id 가 겹치지 않고 겹이 둘 이상이다', () => {
+    expect(new Set(PARTICLE_SETS.map((s) => s.id)).size).toBe(PARTICLE_SETS.length)
+    for (const set of PARTICLE_SETS) expect(set.layers.length, set.id).toBeGreaterThanOrEqual(2)
+  })
+
+  it('적어 둔 빠른 스타일 이름이 실제로 있다', () => {
+    // 이름이 한 글자라도 틀리면 applyQuickStyle 이 조용히 기본값을 돌려준다.
+    for (const set of PARTICLE_SETS) {
+      for (const layer of set.layers) {
+        if (!layer.style) continue
+        expect(Object.keys(CFG[layer.effect].styles), `${set.id} / ${layer.effect}`).toContain(layer.style)
+      }
+    }
+  })
+
+  it('겹마다 시드가 다르고 spec 이 정규화되어 있다', () => {
+    for (const set of PARTICLE_SETS) {
+      const specs = set.layers.map((layer, i) => particleSetSpec(layer, i))
+      expect(new Set(specs.map((s) => s.seed)).size, set.id).toBe(specs.length)
+      for (const spec of specs) expect(normalizeParticleSpec(spec), set.id).toEqual(spec)
+    }
+  })
+
+  it('덧붙인 값이 정규화에서 잘리지 않는다', () => {
+    for (const set of PARTICLE_SETS) {
+      set.layers.forEach((layer, i) => {
+        const spec = particleSetSpec(layer, i) as unknown as Record<string, unknown>
+        for (const [k, v] of Object.entries(layer.patch ?? {})) {
+          expect(spec[k], `${set.id} / ${layer.effect}.${k}`).toEqual(v)
+        }
+      })
+    }
+  })
+})
+
+describe('가로지르는 흐름 (flowOf)', () => {
+  it('진행 0 과 1 에서 어느 차선이든 화면 밖이다', () => {
+    const W = 800
+    const H = 450
+    for (const deg of [0, 30, 90, 135, 180, -45, -160]) {
+      const f = flowOf(W, H, (deg * Math.PI) / 180, 20)
+      for (const lane of [0, 0.25, 0.5, 0.75, 1]) {
+        for (const prog of [0, 1]) {
+          const x = flowX(f, prog, lane, 0)
+          const y = flowY(f, prog, lane, 0)
+          const inside = x > 0 && x < W && y > 0 && y < H
+          expect(inside, `${deg}도 lane ${lane} prog ${prog}`).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('진행 방향으로 실제로 나아간다', () => {
+    const f = flowOf(800, 450, 0, 10)
+    expect(flowX(f, 0.6, 0.5, 0)).toBeGreaterThan(flowX(f, 0.4, 0.5, 0))
+    const g = flowOf(800, 450, Math.PI / 2, 10)
+    expect(flowY(g, 0.6, 0.5, 0)).toBeGreaterThan(flowY(g, 0.4, 0.5, 0))
+  })
+
+  it('정수 해시는 [0,1) 안이고 같은 입력에 같은 값이다', () => {
+    for (let i = 0; i < 200; i += 1) {
+      const v = hash2(12345, i)
+      expect(v).toBeGreaterThanOrEqual(0)
+      expect(v).toBeLessThan(1)
+      expect(hash2(12345, i)).toBe(v)
+    }
+    expect(hash2(1, 2)).not.toBe(hash2(2, 1))
+  })
+})
+
+describe('한 번 지나가고 쉬는 효과의 시작 시각', () => {
+  it('고르게 흩어진다 (한때에 몰리지 않는다)', () => {
+    for (const e of ['firework', 'meteor', 'lightning', 'sweep'] as const) {
+      const spec = { ...defaultParticleSpec(e), count: 8 }
+      // 입자는 크기 순으로 정렬되어 나온다. 시작 시각만 따로 줄 세워 칸마다 하나씩인지 본다.
+      const phases = buildParticles(spec)
+        .map((p) => (p as unknown as { phase: number }).phase)
+        .sort((x, y) => x - y)
+      phases.forEach((ph, i) => {
+        expect(ph, `${e}[${i}]`).toBeGreaterThanOrEqual(i / 8)
+        expect(ph, `${e}[${i}]`).toBeLessThan((i + 1) / 8)
+      })
+    }
   })
 })

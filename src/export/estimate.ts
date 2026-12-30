@@ -195,6 +195,35 @@ export async function estimateExportSize(args: EstimateArgs): Promise<SizeEstima
     }
   }
 
+  /*
+   * APNG 는 첫 프레임만 통짜고 나머지는 앞 프레임과의 차이만 담는다.
+   *
+   * 표본 전체를 장수로 나눠 곱하면 첫 프레임의 무게가 프레임 수만큼 곱해진다. 배경이
+   * 고정된 문서에서 추정이 실제의 4~8배로 나왔고, 이미 목표 안에 드는 파일을 두고
+   * 용량 맞추기가 fps 와 화질을 깎았다. 첫 프레임을 따로 재서 한 번만 센다.
+   */
+  if (settings.format === 'apng' && rendered.length >= 2) {
+    const first = await encodeRenderedFrames({
+      doc,
+      settings,
+      frames: [rendered[0]!],
+      width: out.width,
+      height: out.height,
+      apngPalette: needsStreamingExport(totalFrames, width, height) ? false : undefined,
+      signal,
+    })
+    const firstBytes = Math.min(first.bytes.length, bytes.length)
+    const perLater = Math.max(0, bytes.length - firstBytes) / (rendered.length - 1)
+    const later = perLater * (totalFrames - 1)
+    return {
+      minBytes: Math.round(firstBytes + later * OPTIMISTIC),
+      maxBytes: Math.round(firstBytes + later * PESSIMISTIC),
+      sampledFrames: sampleFrames.length,
+      totalFrames,
+      exact: false,
+    }
+  }
+
   const overhead = fixedOverheadBytes(settings, bytes)
   const perFrame = Math.max(0, bytes.length - overhead) / sampleFrames.length
   const projected = perFrame * totalFrames

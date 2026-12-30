@@ -32,6 +32,7 @@ import {
   clearAppliedPreset,
   clearPreview,
   commitMacroNow,
+  isPresetOnTarget,
   previewPreset,
   reapplyAppliedPresetSoon,
   resolveTargetLayerId,
@@ -254,10 +255,8 @@ export function PresetGallery() {
        * 계산이 그 편집을 함께 지울 수 있다. 되돌리는 길은 배너의 [프리셋으로 리셋]이다.
        */
       const store = useDocumentStore.getState()
-      if (
-        usePresetUiStore.getState().appliedId === presetId &&
-        store.doc.presetRef?.dirty !== true
-      ) {
+      // 다른 레이어를 고른 채 같은 카드를 누른 것은 끄기가 아니라 그 레이어에 걸기다.
+      if (isPresetOnTarget(presetId) && store.doc.presetRef?.dirty !== true) {
         const off = clearAppliedPreset()
         setNotice(off.ok ? off.message : null)
         if (off.ok) return
@@ -292,25 +291,43 @@ export function PresetGallery() {
 
   const onGridKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLUListElement>) => {
-      const current = visible[focusedIndex]
+      /*
+       * 기준은 "지금 포커스가 있는 카드" 다. focusedIndex 는 화살표로 옮길 때만 갱신돼,
+       * 마우스로 누른 카드와 어긋난다. 그 값을 그대로 쓰면 7번 카드를 누르고 Enter 를
+       * 쳤는데 0번 카드의 모션이 걸린다.
+       */
+      const target = event.target as HTMLElement
+      const card = typeof target.closest === 'function' ? target.closest('li') : null
+      // 카드 안의 버튼(즐겨찾기, 비교)이 받은 키는 그 버튼의 것이다.
+      if (card && target !== card && target.closest('button')) return
+      let at = focusedIndex
+      if (card) {
+        for (const [id, el] of cardRefs.current) {
+          if (el !== card) continue
+          const found = visible.findIndex((m) => m.id === id)
+          if (found >= 0) at = found
+          break
+        }
+      }
+      const current = visible[at]
       const cols = columnCount(gridRef.current)
 
       switch (event.key) {
         case 'ArrowRight':
           event.preventDefault()
-          focusCard(focusedIndex + 1)
+          focusCard(at + 1)
           return
         case 'ArrowLeft':
           event.preventDefault()
-          focusCard(focusedIndex - 1)
+          focusCard(at - 1)
           return
         case 'ArrowDown':
           event.preventDefault()
-          focusCard(focusedIndex + cols)
+          focusCard(at + cols)
           return
         case 'ArrowUp':
           event.preventDefault()
-          focusCard(focusedIndex - cols)
+          focusCard(at - cols)
           return
         case 'Home':
           event.preventDefault()
@@ -358,6 +375,18 @@ export function PresetGallery() {
     .map((id) => metaById.get(id))
     .filter((m): m is PresetMeta => m !== undefined)
 
+  /*
+   * 걸린 모션이 지금 고른 레이어의 것인가. 다른 레이어를 골랐는데 카드가 "적용됨" 으로
+   * 남아 있으면, 그 카드를 누르는 것이 끄기인지 걸기인지 알 수 없다 (isPresetOnTarget).
+   */
+  const presetOwner = doc.presetRef?.layerId
+  const targetLayerId =
+    selectedLayerId && doc.layers.some((l) => l.id === selectedLayerId)
+      ? selectedLayerId
+      : (doc.layers[0]?.id ?? null)
+  const appliedOnTarget =
+    doc.presetRef !== undefined && (presetOwner === undefined || presetOwner === targetLayerId)
+
   const quickList = (ids: readonly string[]): PresetMeta[] =>
     ids.map((id) => metaById.get(id)).filter((m): m is PresetMeta => m !== undefined)
 
@@ -372,7 +401,7 @@ export function PresetGallery() {
     <PresetCard
       key={meta.id}
       meta={meta}
-      selected={appliedId === meta.id}
+      selected={appliedId === meta.id && appliedOnTarget}
       favorite={favorites.includes(meta.id)}
       comparing={compareIds.includes(meta.id)}
       animated={animated && !reducedMotion}

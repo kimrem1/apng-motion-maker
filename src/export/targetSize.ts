@@ -39,7 +39,7 @@
 import { GIF_COLOR_CHOICES, type AssetTable, type MotionProject } from '@/core/types.ts'
 import type { Renderer } from '@/core/renderer/index.ts'
 import { estimateExportSize, formatBytes } from './estimate.ts'
-import type { ExportSettings } from './pipeline.ts'
+import { withOutputTimeline, type ExportSettings } from './pipeline.ts'
 
 export interface SizeTarget {
   maxBytes: number
@@ -106,18 +106,13 @@ export interface PlanForTargetSizeArgs {
 }
 
 /**
- * 문서의 timeline 만 후보 값으로 갈아 끼운다.
- * 얕은 복사로 충분하다. 레이어/트랙은 건드리지 않으므로 공유해도 안전하다.
+ * 후보의 fps 와 길이로 내보낼 문서. 움직임은 그대로 두고 프레임만 솎는다.
+ *
+ * timeline 만 갈아 끼우면 안 된다. 키프레임은 프레임 번호로 적혀 있어서 길이를 줄인
+ * 만큼 움직임의 뒷부분이 잘려 나간다 (pipeline.ts withOutputTimeline).
  */
 function candidateDoc(doc: MotionProject, candidate: SizeCandidate): MotionProject {
-  return {
-    ...doc,
-    timeline: {
-      ...doc.timeline,
-      fps: candidate.fps,
-      durationFrames: candidate.durationFrames,
-    },
-  }
+  return withOutputTimeline(doc, candidate.fps, candidate.durationFrames)
 }
 
 /**

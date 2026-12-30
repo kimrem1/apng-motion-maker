@@ -398,6 +398,20 @@ export function fpsToGifDelayMs(fps: number): number {
   return 1000 / fps
 }
 
+/**
+ * index 번째 GIF 프레임의 지연(ms). 1/100초 격자에 맞춘 값이다.
+ *
+ * 모든 프레임에 같은 1000/fps 를 넘기면 프레임마다 같은 방향으로 반올림된다.
+ * 30fps 는 33.3ms 가 매번 30ms 로 깎여 전체가 10% 빨라지고, 15fps 는 66.7ms 가
+ * 70ms 로 올라 5% 느려진다. 누적 시각을 격자에 맞추고 그 차이를 지연으로 쓰면
+ * 프레임 간격은 3,3,4 처럼 들쭉날쭉해도 전체 길이가 맞는다.
+ */
+export function gifFrameDelayMs(fps: number, index: number): number {
+  const at = (i: number): number => Math.round((i * 100) / fps)
+  // 0 은 브라우저가 제멋대로(대개 100ms) 바꿔 재생한다. 최소 1/100초다.
+  return Math.max(1, at(index + 1) - at(index)) * 10
+}
+
 export interface LoopMapping {
   /** APNG acTL num_plays. 0 = 무한, n = n회 재생 */
   apngNumPlays: number
@@ -440,6 +454,55 @@ export function mapLoop(loop: LoopSpec): LoopMapping {
     gifLoopCount: count,
     webpLoopCount: Math.min(0xffff, count),
   }
+}
+
+// ---------------------------------------------------------------------------
+// 출력 타임라인 (프레임 솎기)
+// ---------------------------------------------------------------------------
+
+/**
+ * 솎아 낸 문서 -> 원본 문서.
+ *
+ * fps 를 낮춰 내보낼 때 문서의 fps 와 길이만 바꾸면 안 된다. 키프레임과 이펙트 구간,
+ * 레이어 구간은 전부 프레임 번호로 적혀 있어서, 25fps 60프레임짜리 한 바퀴 회전을
+ * 12.5fps 30프레임으로 "바꾸면" 반 바퀴만 절반 속도로 돌고 반복 지점에서 튄다.
+ * 움직임은 원본 그대로 두고, 원본 프레임 중 몇 장만 골라 더 긴 간격으로 내보내야 한다.
+ */
+const renderSources = new WeakMap<MotionProject, MotionProject>()
+
+/**
+ * 출력 fps 와 프레임 수만 바꾼 내보내기용 문서를 만든다. 스토어의 문서는 건드리지 않는다.
+ *
+ * 돌려받은 문서는 파이프라인에 그대로 넘기면 된다. 프레임 수, 지연, 반복 계산은 새 값으로
+ * 하고, 그리는 순간에만 원본으로 되짚는다 (renderPointOf).
+ */
+export function withOutputTimeline(
+  doc: MotionProject,
+  fps: number,
+  durationFrames: number,
+): MotionProject {
+  const source = renderSources.get(doc) ?? doc
+  const frames = Math.max(1, Math.round(durationFrames))
+  if (fps === source.timeline.fps && frames === source.timeline.durationFrames) return source
+  const out: MotionProject = {
+    ...source,
+    timeline: { ...source.timeline, fps, durationFrames: frames },
+  }
+  renderSources.set(out, source)
+  return out
+}
+
+/** 이 출력 프레임을 그릴 때 쓸 문서와 시각. 솎지 않은 문서면 자기 자신이다. */
+export function renderPointOf(doc: MotionProject, frame: number): { doc: MotionProject; sec: number } {
+  const source = renderSources.get(doc)
+  // renderFrame 내부는 floor(t * fps) 로 정수 프레임을 되찾는다. frame/fps 를 그대로
+  // 넘기면 부동소수 오차로 frame-1 이 될 수 있으므로 프레임 한가운데 시각을 넘긴다.
+  if (!source) return { doc, sec: frameToSec(frame + 0.5, doc.timeline.fps) }
+  const total = source.timeline.durationFrames
+  const outTotal = Math.max(1, doc.timeline.durationFrames)
+  // 길이 비율로 편다. 출력 한 바퀴가 원본 한 바퀴에 고르게 걸쳐야 반복 이음새가 맞는다.
+  const at = Math.min(total - 1, Math.max(0, Math.round((frame * total) / outTotal)))
+  return { doc: source, sec: frameToSec(at + 0.5, source.timeline.fps) }
 }
 
 // ---------------------------------------------------------------------------
@@ -517,9 +580,9 @@ export async function renderFrameSink(args: RenderSinkArgs): Promise<void> {
       throwIfAborted(signal)
       const frame = frames[i]!
 
-      // renderFrame 내부는 floor(t * fps) 로 정수 프레임을 되찾는다. frame/fps 를 그대로
-      // 넘기면 부동소수 오차로 frame-1 이 될 수 있으므로 프레임 한가운데 시각을 넘긴다.
-      renderer.renderFrame(doc, frameToSec(frame + 0.5, doc.timeline.fps), target, assets)
+      // fps 를 낮춘 내보내기면 원본 문서의 해당 프레임을 그린다 (renderPointOf).
+      const point = renderPointOf(doc, frame)
+      renderer.renderFrame(point.doc, point.sec, target, assets)
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, pooled.fbo)
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, scratch)
@@ -609,9 +672,8 @@ export async function encodeRenderedFrames(args: EncodeArgs): Promise<EncodedBuf
   }
 
   if (settings.format === 'gif') {
-    const delayMs = fpsToGifDelayMs(fps)
     const bytes = await encodeGif(
-      frames.map((rgba) => ({ rgba, delayMs })),
+      frames.map((rgba, i) => ({ rgba, delayMs: gifFrameDelayMs(fps, i) })),
       {
         width,
         height,
@@ -972,7 +1034,8 @@ function createStreamSession(args: {
 
   if (settings.format === 'gif') {
     if (!gifPalette) throw new Error('GIF 스트리밍에는 선계산된 팔레트가 필요하다')
-    const delayMs = fpsToGifDelayMs(fps)
+    // 프레임 순번. 지연을 누적 시각으로 계산하려면 몇 번째인지 알아야 한다.
+    let gifIndex = 0
     const encoder = new GifStreamEncoder(
       {
         width,
@@ -986,7 +1049,11 @@ function createStreamSession(args: {
     )
     return {
       session: {
-        add: (rgba) => encoder.addFrame({ rgba, delayMs }),
+        add: (rgba) => {
+          const delayMs = gifFrameDelayMs(fps, gifIndex)
+          gifIndex += 1
+          return encoder.addFrame({ rgba, delayMs })
+        },
         // gifenc 는 내부 버퍼 하나에 계속 쓴다. 중간에 떼어 낼 수 없다.
         drain: () => [],
         finishParts: () => encoder.finishParts(),

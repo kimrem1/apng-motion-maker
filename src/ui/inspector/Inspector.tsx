@@ -144,11 +144,13 @@ function CanvasSection() {
     pendingSizeRef.current = null
   }
 
-  function endSizeEdit(): void {
+  function endSizeEdit(valid = true): void {
     sizeEditingRef.current = false
     const pending = pendingSizeRef.current
     pendingSizeRef.current = null
-    if (pending) commitSize(pending[0], pending[1])
+    // 칸을 지우고 나갔으면 아무것도 확정하지 않는다. 지우는 도중에 지나간 "8" 이
+    // 남아 있다가 캔버스가 최소 크기로 줄어들고 있었다.
+    if (pending && valid) commitSize(pending[0], pending[1])
   }
 
   function changeWidth(w: number): void {

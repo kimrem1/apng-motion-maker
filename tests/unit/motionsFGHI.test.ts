@@ -98,8 +98,8 @@ function maxStep(values: number[]): number {
 // ---------------------------------------------------------------------------
 
 describe('카탈로그 구성', () => {
-  it('열 카테고리 105종이다', () => {
-    expect(MOTION_PRESETS).toHaveLength(105)
+  it('열 카테고리 120종이다', () => {
+    expect(MOTION_PRESETS).toHaveLength(120)
     expect(byCategory('shake')).toHaveLength(12)
     expect(byCategory('boil')).toHaveLength(5)
     expect(byCategory('glitch')).toHaveLength(8)
@@ -112,8 +112,8 @@ describe('카탈로그 구성', () => {
     expect(MOTION_PRESET_BY_ID.get('combo.slideFadeGlitch')?.category).toBe('disappear')
     // combo.shineIn 도 같은 규칙이다. 등장 트랙과 이펙트를 함께 내지만 카테고리는 등장이다.
     expect(MOTION_PRESET_BY_ID.get('combo.shineIn')?.category).toBe('appear')
-    expect(byCategory('appear')).toHaveLength(16)
-    expect(byCategory('disappear')).toHaveLength(9)
+    expect(byCategory('appear')).toHaveLength(19)
+    expect(byCategory('disappear')).toHaveLength(14)
   })
 
   it('id 가 중복되지 않는다', () => {

@@ -9,7 +9,14 @@
  */
 
 import { create } from 'zustand'
-import { applyPatches, enablePatches, produce, produceWithPatches, type Patch } from 'immer'
+import {
+  applyPatches,
+  current as snapshotOf,
+  enablePatches,
+  produce,
+  produceWithPatches,
+  type Patch,
+} from 'immer'
 
 import {
   CANVAS_MAX,
@@ -61,7 +68,8 @@ import { normalizeShapeSpec } from '@/core/shape.ts'
 import { normalizeTextSpec } from '@/core/text.ts'
 import { createCharAnimSpec, normalizeCharAnimSpec } from '@/core/charAnim.ts'
 import { createRevealSpec, normalizeRevealSpec } from '@/core/reveal.ts'
-import { unitScale } from '@/core/evaluate.ts'
+import { layerLocalFrames, unitScale } from '@/core/evaluate.ts'
+import { cutRanges } from '@/core/cuts.ts'
 import { evalTrack, insertKeyframe } from '@/easing/curve.ts'
 import { EASING_PRESET_BY_ID } from '@/easing/presets.ts'
 import {
@@ -101,6 +109,22 @@ const COALESCE_MS = 500
  * 문제가 여기서 막힌다. 드래그가 두어 칸으로 나뉘는 대신 메모리가 엔트리 수로 묶인다.
  */
 const COALESCE_PATCH_LIMIT = 240
+
+/**
+ * 드래그 한 번에만 쓰이는 키인가. 호출자가 포인터다운마다 번호를 새로 매긴다.
+ *
+ * 이런 키는 시간 창을 보지 않는다. 같은 키가 다시 왔다는 것 자체가 같은 드래그라는
+ * 뜻이다. 시간 창을 적용하면 끌다가 자리를 재느라 0.5초 멈춘 드래그가 두 칸으로
+ * 갈라져, 실행취소가 처음 자리가 아니라 멈췄던 중간 자리로 돌아간다.
+ */
+const SESSION_KEY = /^(?:kfdrag|clipDrag|stageDrag):\d+$/
+
+let dragSessionSeq = 0
+/** 드래그 세션 번호. 컴포넌트가 다시 마운트돼도 겹치지 않게 모듈이 센다. */
+export function nextDragSession(): number {
+  dragSessionSeq += 1
+  return dragSessionSeq
+}
 
 export interface Command {
   id: string
@@ -218,6 +242,16 @@ interface DocumentState {
    * spec 의 값 규칙은 particles/config.ts 의 normalizeParticleSpec 한 곳에만 있다.
    */
   addParticle(input: { name: string; spec: ParticleSpec }): { layerId: string }
+  /**
+   * 파티클 여러 겹을 폴더 하나에 담아 한 번에 넣는다 (연출 묶음).
+   * 겹마다 addParticle 을 부르면 실행취소가 겹 수만큼 쪼개진다. 한 번의 변경으로 묶는다.
+   * layers 는 아래에서 위로 쌓이는 순서다. 돌려주는 layerIds 의 첫 칸은 폴더다.
+   */
+  addParticleSet(input: {
+    label: string
+    folderName: string
+    layers: { name: string; spec: ParticleSpec }[]
+  }): { layerIds: string[] }
   /** 파티클 spec 을 통째로 바꾼다. 슬라이더 드래그는 coalesceKey 로 실행취소 한 칸이 된다. */
   setParticleSpec(layerId: string, spec: ParticleSpec, coalesceKey?: string): void
   /**
@@ -266,6 +300,11 @@ interface DocumentState {
    * 그것을 취소하는 데 Ctrl+Z 를 스무 번 눌러야 하면 취소가 아니다.
    */
   removeLayers(layerIds: readonly string[]): void
+  /**
+   * 레이어를 복제해 원본 바로 위에 놓는다. 폴더는 식구까지 함께 복제한다.
+   * 실행취소 한 칸이다. 돌려주는 것은 새로 생긴 레이어들의 id 다.
+   */
+  duplicateLayers(layerIds: readonly string[]): { layerIds: string[] }
   reorderLayer(layerId: string, direction: -1 | 1): void
 
   /**
@@ -451,7 +490,8 @@ interface DocumentState {
   setEffectParam(layerId: string, effectId: string, key: string, value: number): void
   setEffectSeed(layerId: string, effectId: string, seed: number): void
   setEffectHold(layerId: string, effectId: string, holdFrames: number): void
-  reorderEffect(layerId: string, effectId: string, direction: -1 | 1): void
+  /** direction 은 옮길 칸 수다. 음수면 앞으로. 범위를 넘으면 끝에 붙는다. */
+  reorderEffect(layerId: string, effectId: string, direction: number): void
 
   /** 애니메이션되지 않은 속성의 값을 바꾼다. 키가 하나뿐일 때 쓴다. */
   setStaticValue(layerId: string, prop: TrackProp, value: number): void
@@ -472,13 +512,16 @@ interface DocumentState {
   setLayerTranslate(
     moves: readonly { layerId: string; x: number; y: number }[],
     frame: number,
+    /** 드래그 세션 키 (`stageDrag:N`). 넘기면 그 드래그 전체가 실행취소 한 칸이다. */
+    coalesceKey?: string,
   ): void
   /** 지정 프레임에 키프레임을 만들거나 갱신한다. */
   setValueAtFrame(layerId: string, prop: TrackProp, frame: number, value: number): void
 
   /** 속성의 애니메이션을 켜고 끈다. 켜면 현재 값으로 첫 키가 생긴다. */
   toggleAnimated(layerId: string, prop: TrackProp, frame: number): void
-  addKeyframe(layerId: string, prop: TrackProp, frame: number): void
+  /** coalesceKey 를 넘기면 같은 키로 이어 들어온 추가가 실행취소 한 칸으로 묶인다. */
+  addKeyframe(layerId: string, prop: TrackProp, frame: number, coalesceKey?: string): void
   removeKeyframe(layerId: string, prop: TrackProp, frame: number): void
   /**
    * 여러 키프레임을 한 번의 실행취소로 지운다. 다중 선택 삭제가 removeKeyframe 을
@@ -953,7 +996,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       !!coalesceKey &&
       !!top &&
       top.coalesceKey === coalesceKey &&
-      now - top.timestamp < COALESCE_MS &&
+      (SESSION_KEY.test(coalesceKey) || now - top.timestamp < COALESCE_MS) &&
       top.patches.length + patches.length <= COALESCE_PATCH_LIMIT
 
     let past: Command[]
@@ -1153,6 +1196,29 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       return { layerId }
     },
 
+    addParticleSet({ label, folderName, layers }) {
+      const layerIds: string[] = []
+      if (layers.length === 0) return { layerIds }
+      mutateDoc(label, (d) => {
+        // 폴더가 먼저다. 폴더는 자기 뒤에 오는 식구들 앞자리에 선다 (addShapeScene 과 같다).
+        const folder = createFolderLayer(folderName, d.layers.length)
+        layerIds.push(folder.id)
+        d.layers.push(folder)
+        for (const input of layers) {
+          const layer = createParticleLayer(
+            normalizeParticleSpec(input.spec),
+            input.name,
+            d.layers.length,
+          )
+          layer.folderId = folder.id
+          layerIds.push(layer.id)
+          d.layers.push(layer)
+        }
+        normalizeFolderOrder(d)
+      })
+      return { layerIds }
+    },
+
     setParticleSpec(layerId, spec, coalesceKey) {
       mutateDoc('파티클 설정', (d) => {
         const layer = findLayer(d, layerId)
@@ -1172,14 +1238,38 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       mutateDoc(
         label,
         (d) => {
+          /*
+           * 갈아끼울 때는 **있던 자리에** 다시 놓고, 폴더에 걸어 둔 것들을 물려준다.
+           *
+           * 세기 슬라이더는 세트를 지우고 새로 만든다. 맨 뒤에 다시 붙이면 배경으로
+           * 깔아 둔 세트가 슬라이더 한 번에 맨 위로 튀어나오고, 폴더에 입힌 색과
+           * 컷 구간, 넣어 둔 상위 폴더가 말없이 사라진다.
+           */
+          let insertAt = d.layers.length
+          let heir: Pick<Layer, 'folderId' | 'tint' | 'inFrame' | 'outFrame' | 'inFade' | 'outFade'> | null =
+            null
           if (replace && replace.length > 0) {
             const drop = new Set(replace)
+            const oldFolder = d.layers.find((l) => drop.has(l.id) && l.type === 'group')
+            if (oldFolder) {
+              heir = {
+                ...(oldFolder.folderId !== undefined ? { folderId: oldFolder.folderId } : {}),
+                ...(oldFolder.tint ? { tint: { ...oldFolder.tint } } : {}),
+                ...(oldFolder.inFrame !== undefined ? { inFrame: oldFolder.inFrame } : {}),
+                ...(oldFolder.outFrame !== undefined ? { outFrame: oldFolder.outFrame } : {}),
+                ...(oldFolder.inFade !== undefined ? { inFade: oldFolder.inFade } : {}),
+                ...(oldFolder.outFade !== undefined ? { outFade: oldFolder.outFade } : {}),
+              }
+            }
             // filter 로 배열을 재대입하면 immer 가 ['layers'] 전체 스냅샷 패치를
             // 기록한다. 지운 항목만 splice 한다 (removeLayer 와 같은 이유).
             for (let i = d.layers.length - 1; i >= 0; i -= 1) {
-              if (drop.has(d.layers[i]?.id ?? '')) d.layers.splice(i, 1)
+              if (!drop.has(d.layers[i]?.id ?? '')) continue
+              d.layers.splice(i, 1)
+              insertAt = i
             }
           }
+          const fresh: Layer[] = []
 
           /*
            * 폴더가 먼저 들어간다. 폴더는 자기 뒤에 오는 식구들의 좌표계를 정하므로
@@ -1190,9 +1280,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
           let folderId: string | undefined
           if (folderName !== undefined && layers.length > 0) {
             const folder = createFolderLayer(folderName, d.layers.length)
+            if (heir) Object.assign(folder, heir)
             folderId = folder.id
             layerIds.push(folder.id)
-            d.layers.push(folder)
+            fresh.push(folder)
           }
 
           for (const input of layers) {
@@ -1213,8 +1304,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
             layer.tracks = input.tracks.map((t) => ({ ...t, id: nextId('t') }))
             layer.modifiers = (input.modifiers ?? []).map((m) => ({ ...m, id: nextId('m') }))
             layerIds.push(layer.id)
-            d.layers.push(layer)
+            fresh.push(layer)
           }
+          d.layers.splice(Math.min(insertAt, d.layers.length), 0, ...fresh)
 
           normalizeFolderOrder(d)
 
@@ -1378,6 +1470,57 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       mutateDoc('레이어 삭제', (d) => dropLayers(d, layerIds))
     },
 
+    duplicateLayers(layerIds) {
+      const created: string[] = []
+      mutateDoc('레이어 복제', (d) => {
+        // 폴더를 고르면 식구까지 함께 복제한다. 빈 껍데기 폴더만 생기면 안 된다.
+        const wanted = withFolderContents(d.layers, layerIds)
+        const sources = d.layers.filter((l) => wanted.has(l.id))
+        if (sources.length === 0) return
+
+        // 폴더와 부모 연결은 복제본끼리 다시 잇는다. 밖을 가리키던 것은 그대로 둔다.
+        const idMap = new Map<string, string>()
+        for (const src of sources) idMap.set(src.id, nextId('l'))
+
+        const copies: Layer[] = sources.map((src) => {
+          const copy = structuredClone(snapshotOf(src)) as Layer
+          copy.id = idMap.get(src.id)!
+          // 식구로 딸려 온 것은 이름을 그대로 둔다. 고른 것(맨 위)에만 표시를 붙인다.
+          const top = src.folderId === undefined || !idMap.has(src.folderId)
+          if (top) copy.name = `${src.name} 복사`
+          if (copy.folderId !== undefined && idMap.has(copy.folderId)) {
+            copy.folderId = idMap.get(copy.folderId)!
+          }
+          if (copy.parentId && idMap.has(copy.parentId)) copy.parentId = idMap.get(copy.parentId)!
+          // id 가 겹치면 원본과 복제본의 키/이펙트 편집이 서로를 건드린다.
+          for (const t of copy.tracks) t.id = nextId('t')
+          for (const m of copy.modifiers) m.id = nextId('m')
+          const fxMap = new Map<string, string>()
+          for (const e of copy.effects) {
+            const id = nextId('e')
+            fxMap.set(e.id, id)
+            e.id = id
+          }
+          if (copy.presetOwnership?.effectIds) {
+            copy.presetOwnership.effectIds = copy.presetOwnership.effectIds.map(
+              (id) => fxMap.get(id) ?? id,
+            )
+          }
+          return copy
+        })
+
+        // 원본들 바로 위(목록에서 바로 뒤)에 놓는다. 맨 끝에 붙이면 겹침 순서가 바뀐다.
+        let last = -1
+        d.layers.forEach((l, i) => {
+          if (wanted.has(l.id)) last = i
+        })
+        d.layers.splice(last + 1, 0, ...copies)
+        normalizeFolderOrder(d)
+        for (const c of copies) created.push(c.id)
+      })
+      return { layerIds: created }
+    },
+
     clearPreset() {
       mutateDoc('모션 프리셋 해제', (d) => {
         const ref = d.presetRef
@@ -1510,9 +1653,30 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
     addFolder(input = {}) {
       let folderId = ''
       mutateDoc('폴더 만들기', (d) => {
-        const wanted = (input.layerIds ?? []).filter((id) =>
+        const picked = (input.layerIds ?? []).filter((id) =>
           d.layers.some((l) => l.id === id),
         )
+        /*
+         * 이미 있는 폴더 구조를 지킨다.
+         *
+         * 고른 것 중에 폴더와 그 식구가 함께 있으면 식구는 자기 폴더를 따라 들어간다.
+         * 식구까지 새 폴더에 직접 넣으면 원래 폴더가 빈 껍데기로 남는다.
+         * 그리고 고른 것들이 전부 한 폴더 안에 있었으면 새 폴더도 그 안에 만든다.
+         * 밖에 만들면 묶기만 했는데 그림들이 원래 폴더에서 빠져나간다.
+         */
+        const pickedSet = new Set(picked)
+        const byId = new Map(d.layers.map((l) => [l.id, l]))
+        const hasPickedAncestor = (id: string): boolean => {
+          let parent = byId.get(id)?.folderId
+          for (let guard = 0; parent && guard < d.layers.length; guard += 1) {
+            if (pickedSet.has(parent)) return true
+            parent = byId.get(parent)?.folderId
+          }
+          return false
+        }
+        const wanted = picked.filter((id) => !hasPickedAncestor(id))
+        const homes = new Set(wanted.map((id) => byId.get(id)?.folderId))
+        const home = homes.size === 1 ? [...homes][0] : undefined
         /*
          * 폴더는 담을 레이어들 **바로 앞자리**에 놓는다.
          *
@@ -1526,6 +1690,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
 
         const folder = createFolderLayer(input.name ?? '폴더', first)
         folderId = folder.id
+        if (home) folder.folderId = home
         d.layers.splice(first, 0, folder)
 
         for (const id of wanted) {
@@ -1622,6 +1787,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
             moved.folderId = folderId
           }
           normalizeFolderOrder(d)
+          // 여러 장 이동(moveLayersTo)과 같은 규칙이다. 잠긴 폴더의 식구는 잠긴다.
+          inheritFolderLock(d, [layerId])
           return
         }
 
@@ -1770,8 +1937,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         if (!layer) return
         const from = layer.effects.findIndex((e) => e.id === effectId)
         if (from < 0) return
-        const to = from + direction
-        if (to < 0 || to >= layer.effects.length) return
+        // 여러 칸을 한 번에 옮긴다. 한 칸씩 여러 번 부르면 끌어 놓기 한 번이
+        // 실행취소 여러 칸이 된다.
+        const to = clamp(from + Math.trunc(direction), 0, layer.effects.length - 1)
+        if (to === from) return
         const [moved] = layer.effects.splice(from, 1)
         if (moved) layer.effects.splice(to, 0, moved)
       })
@@ -1997,7 +2166,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       }, `static:${layerId}:${prop}`)
     },
 
-    setLayerTranslate(moves, frame) {
+    setLayerTranslate(moves, frame, coalesceKey) {
       if (moves.length === 0) return
       mutateDoc('위치 이동', (d) => {
         const at = clamp(Math.round(frame), 0, FRAMES_MAX)
@@ -2005,10 +2174,19 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
           const layer = findLayer(d, move.layerId)
           // 잠긴 레이어는 손이 미끄러져도 움직이지 않는다. 잠금의 뜻이 그것이다.
           if (!layer || layer.locked) continue
-          writeTranslatePx(d, layer, 'translateX', move.x, at)
-          writeTranslatePx(d, layer, 'translateY', move.y, at)
+          // 키는 트랙 프레임에 쓴다. 배수나 왕복이 걸린 레이어는 문서 프레임과 다르다.
+          // 문서 프레임에 쓰면 화면에 보이던 자리가 아닌 곳에 키가 박힌다.
+          const local = clamp(
+            Math.round(layerLocalFrames(layer, at, d.timeline.durationFrames).localFrame),
+            0,
+            FRAMES_MAX,
+          )
+          writeTranslatePx(d, layer, 'translateX', move.x, local)
+          writeTranslatePx(d, layer, 'translateY', move.y, local)
         }
-      }, 'drag:translate')
+        // 키를 안 넘기면 예전처럼 시간 창으로 묶는다. 넘기면 드래그 한 번이 한 칸이고,
+        // 다른 레이어를 곧바로 이어 끌어도 앞 드래그와 붙지 않는다.
+      }, coalesceKey ?? 'drag:translate')
     },
 
     setValueAtFrame(layerId, prop, frame, value) {
@@ -2078,7 +2256,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       })
     },
 
-    addKeyframe(layerId, prop, frame) {
+    addKeyframe(layerId, prop, frame, coalesceKey) {
       mutateDoc('키프레임 추가', (d) => {
         const layer = findLayer(d, layerId)
         if (!layer) return
@@ -2109,7 +2287,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         track.keys.push({ f: frame, v: value, interp: 'bezier' })
         sortKeys(track)
         markPresetDirty(d)
-      })
+      }, coalesceKey)
     },
 
     removeKeyframe(layerId, prop, frame) {
@@ -2200,15 +2378,37 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         if (!layer) return
         const track = findTrack(layer, prop)
         if (!track) return
-        const key = track.keys.find((k) => k.f === frame)
+        const index = track.keys.findIndex((k) => k.f === frame)
+        const key = track.keys[index]
         if (!key) return
+        /*
+         * 구간의 보간 방식은 **시작 키** 가 들고 있다 (easing/curve.ts).
+         * out 핸들은 이 키에서 시작하는 구간의 것이고, in 핸들은 앞 키에서 시작해
+         * 이 키로 들어오는 구간의 것이다. 그래서 베지어로 바꿀 키가 서로 다르다.
+         *
+         * in 만 넘겼는데 이 키를 베지어로 바꾸면 두 가지가 틀린다. 손대지 않은 다음
+         * 구간(홀드, 선형, 스프링)이 조용히 베지어가 되고, 정작 끌고 있는 구간은
+         * 시작 키가 선형인 채라 곡선이 꿈쩍도 하지 않는다.
+         */
+        const toBezier = (k: Keyframe): void => {
+          // 선형에서 넘어올 때는 선형과 같은 모양의 핸들에서 출발한다. 기본 핸들을
+          // 쓰면 손대지 않은 쪽 끝의 모양까지 함께 바뀐다.
+          if (k.interp === 'linear' && !k.easingPreset && !k.out) k.out = { x: 1 / 3, y: 1 / 3 }
+          k.interp = 'bezier'
+          // 핸들을 직접 만졌으면 더 이상 프리셋 곡선이 아니다.
+          delete k.easingPreset
+          delete k.spring
+        }
         // x 를 [0,1] 로 클램프하면 베지어 역산 실패가 구조적으로 불가능해진다.
-        if (handles.out) key.out = { x: clamp(handles.out.x, 0, 1), y: handles.out.y }
-        if (handles.in) key.in = { x: clamp(handles.in.x, 0, 1), y: handles.in.y }
-        key.interp = 'bezier'
-        // 핸들을 직접 만졌으면 더 이상 프리셋 곡선이 아니다.
-        delete key.easingPreset
-        delete key.spring
+        if (handles.out) {
+          key.out = { x: clamp(handles.out.x, 0, 1), y: handles.out.y }
+          toBezier(key)
+        }
+        if (handles.in) {
+          key.in = { x: clamp(handles.in.x, 0, 1), y: handles.in.y }
+          const prev = track.keys[index - 1]
+          if (prev) toBezier(prev)
+        }
         markPresetDirty(d)
         // coalesce 는 프레임이 아니라 트랙 단위다. Shift 미러 드래그는 out 과 in 을
         // 서로 다른 키에 번갈아 쓰는데, 프레임을 키에 넣으면 병합이 통째로 무력화된다.
@@ -2330,9 +2530,56 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       mutateDoc(
         label,
         (d) => {
+          /*
+           * 컷에 넣어 둔 레이어는 컷을 따라간다.
+           *
+           * 레이어는 컷 id 가 아니라 구간(inFrame / outFrame)만 들고 있다. 그래서 컷의
+           * 길이나 순서를 바꾸면 컷은 옮겨 가는데 레이어는 옛 자리에 남아, 엉뚱한 컷에
+           * 얼굴을 내밀거나 자기 컷 중간에 사라졌다. 바꾸기 전 구간이 어떤 컷과 정확히
+           * 같던 레이어를 그 컷의 새 구간으로 옮긴다. 손으로 다듬은 구간은 건드리지 않는다.
+           */
+          const single = (frames: number): CutSpec[] => [
+            { id: 'cut1', name: '컷 1', frames, crossFrames: 0 },
+          ]
+          const before = cutRanges(
+            Array.isArray(d.cuts) && d.cuts.length > 0 ? d.cuts : single(d.timeline.durationFrames),
+          )
+
           if (cuts.length <= 1) delete d.cuts
           else d.cuts = cuts.map((c) => ({ ...c }))
           d.timeline.durationFrames = clamp(Math.round(durationFrames), 2, FRAMES_MAX)
+
+          const after = cutRanges(cuts.length > 0 ? cuts : single(d.timeline.durationFrames))
+          const afterById = new Map(after.map((r) => [r.id, r]))
+          for (const layer of d.layers) {
+            if (layer.inFrame === undefined || layer.outFrame === undefined) continue
+            const oldIndex = before.findIndex(
+              (r) => r.start === layer.inFrame && r.end === layer.outFrame,
+            )
+            const old = before[oldIndex]
+            if (!old) continue
+            const next = afterById.get(old.id)
+            if (!next) {
+              // 컷이 지워졌다. 갈 곳이 없으니 구간을 풀어 다시 처음부터 끝까지 보이게 한다.
+              delete layer.inFrame
+              delete layer.outFrame
+              delete layer.inFade
+              delete layer.outFade
+              continue
+            }
+            // 전환(페이드)은 컷의 겹침 그대로이던 것만 새 겹침으로 맞춘다.
+            const oldOut = before[oldIndex + 1]?.crossFrames ?? 0
+            const nextOut = after[next.index + 1]?.crossFrames ?? 0
+            const setFade = (key: 'inFade' | 'outFade', was: number, now: number): void => {
+              if ((layer[key] ?? 0) !== was) return
+              if (now > 0) layer[key] = now
+              else delete layer[key]
+            }
+            setFade('inFade', old.crossFrames, next.crossFrames)
+            setFade('outFade', oldOut, nextOut)
+            layer.inFrame = next.start
+            layer.outFrame = next.end
+          }
         },
         coalesceKey,
       )

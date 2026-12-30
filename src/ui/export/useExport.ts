@@ -15,6 +15,7 @@ import {
   exportFrames,
   outputSize,
   runExport,
+  withOutputTimeline,
   type ExportProgress,
   type ExportSettings,
 } from '@/export/pipeline.ts'
@@ -46,6 +47,11 @@ export interface ExportResult {
   /** 재인코딩 버튼이 기준으로 삼을 설정 */
   settings: ExportSettings
   /**
+   * 문서와 다른 fps / 길이로 만들었으면 그 값. 문서 그대로면 없다.
+   * 재인코딩과 "fps 더 낮추기" 가 이 값을 이어받는다.
+   */
+  timeline?: { fps: number; durationFrames: number }
+  /**
    * 인코더가 조용히 바꾼 것들. 없으면 undefined.
    *
    * 무손실을 못 만들었거나 알파를 버린 경우가 여기 담긴다. 화면에 띄우지 않으면
@@ -63,11 +69,8 @@ export interface ExportResult {
 
 export interface StartOptions {
   /**
-   * 내보내기 직전에 타임라인을 이 값으로 바꾼다 (목표 용량 계획, fps 낮추기).
-   *
-   * 왜 여기서 바꾸는가. 문서를 먼저 고치고 따로 start 를 부르면 두 동작 사이에
-   * 리렌더가 끼어들어 어떤 문서로 만든 결과인지가 흐려진다. 바꾸고 바로 읽는
-   * 순서를 한곳에 묶어야 sourceDoc 이 결과와 정확히 일치한다.
+   * 이 fps 와 프레임 수로 내보낸다 (목표 용량 계획, fps 낮추기).
+   * 문서는 바뀌지 않는다. 원본 프레임을 솎아 이번 파일만 그렇게 만든다.
    */
   applyTimeline?: { fps: number; durationFrames: number }
 }
@@ -151,20 +154,19 @@ export function useExport(): UseExportResult {
       return
     }
 
-    /**
-     * 타임라인 변경을 먼저 커밋하고 그 다음 줄에서 문서를 읽는다.
-     * zustand 는 동기 커밋이라 이 순서가 곧 "바뀐 문서로 내보낸다" 를 보장한다.
-     * 순서가 뒤집히면 fps 만 낮추고 결과는 옛 fps 로 나오는 조용한 버그가 된다.
+    /*
+     * 낮춘 fps 는 **이번 파일에만** 적용한다. 문서는 건드리지 않는다.
+     *
+     * 예전에는 문서의 fps 와 길이를 바꿔 놓고 내보냈다. 키프레임은 프레임 번호로 적혀
+     * 있어서 그렇게 하면 움직임의 앞부분만 느리게 나오고, 취소하거나 실패해도 줄어든
+     * 타임라인이 문서에 남았다. 이제는 원본 프레임 중 몇 장만 골라 내보낸다
+     * (export/pipeline.ts withOutputTimeline).
      */
+    const storeDoc = useDocumentStore.getState().doc
     const timeline = options?.applyTimeline
-    if (timeline) {
-      const store = useDocumentStore.getState()
-      store.setFps(timeline.fps)
-      // 계획이 정한 길이는 사용자의 선언이 아니다. 못박기 표시를 남기지 않는다.
-      store.setDurationFrames(timeline.durationFrames, { pin: false })
-    }
-
-    const doc = useDocumentStore.getState().doc
+    const doc = timeline
+      ? withOutputTimeline(storeDoc, timeline.fps, timeline.durationFrames)
+      : storeDoc
     if (doc.layers.length === 0) {
       setError('내보낼 것이 없습니다. 이미지나 도형을 먼저 넣어 주세요.')
       return
@@ -234,7 +236,9 @@ export function useExport(): UseExportResult {
         loopLabel: loopLabel(doc),
         settings,
         ...(output.warnings && output.warnings.length > 0 ? { warnings: output.warnings } : {}),
-        sourceDoc: doc,
+        ...(timeline ? { timeline: { fps: doc.timeline.fps, durationFrames: doc.timeline.durationFrames } } : {}),
+        // 낡았는지는 스토어의 문서와 비교해 안다. 솎아 낸 사본을 넣으면 언제나 낡은 것이 된다.
+        sourceDoc: storeDoc,
       })
       setProgress({ phase: 'done', done: 100, total: 100, message: '완성' })
     } catch (err) {

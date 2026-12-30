@@ -628,6 +628,12 @@ function PrepEditor({ asset }: { asset: AssetRef }) {
       const result = await buildResult(original)
       // 알파는 실측한다. 배경 제거를 껐어도 크롭이 투명 영역을 잘라냈을 수 있다.
       const hasAlpha = probeAlpha(result)
+      /*
+       * 이 그림이 지금 잘려 있는가. 아래의 "자르기 취소" 복구는 잘려 있던 그림에만
+       * 해당한다. 가리지 않으면 자른 적이 없는 그림에 배경 제거만 적용해도 캔버스가
+       * 그림을 넣던 때의 크기로 돌아가, 그 뒤에 바꾼 캔버스 크기가 말없이 사라진다.
+       */
+      const wasCropped = canvasBeforeRef.current !== null || asset.prep?.crop !== undefined
       assetRegistry.set(asset.id, result)
       const store = useDocumentStore.getState()
       // 픽셀과 문서를 같은 동작 안에서 맞춘다. 어긋나면 오버스캔이 옛 크기를 쓴다.
@@ -655,7 +661,7 @@ function PrepEditor({ asset }: { asset: AssetRef }) {
         // 그려지고 있다. 원본 크기로 잡으면 잘라낸 그림이 프레임 일부만 채운다.
         const canvas = canvasForCrop(asset.id, result.width, result.height)
         store.setCanvasSize(canvas.w, canvas.h)
-      } else if (!cropRect) {
+      } else if (!cropRect && wasCropped) {
         // [자르기 해제] 후 [적용] 은 곧 자르기 취소다. 픽셀이 원본 크기로 돌아갔으니
         // 캔버스도 자르기 전으로 함께 되돌린다. 안 그러면 큰 그림이 작은 프레임에 잘린다.
         // canvasBeforeRef 는 이 마운트의 [적용] 만 기억하므로, EASY 자르기가 줄인
@@ -674,6 +680,8 @@ function PrepEditor({ asset }: { asset: AssetRef }) {
     void withBusy('되돌리기', async () => {
       const original = await ensurePrepOriginal(asset.id)
       const hasAlpha = probeAlpha(original)
+      // 잘려 있던 그림만 캔버스를 함께 되돌린다 (handleApply 의 wasCropped 와 같은 이유).
+      const wasCropped = canvasBeforeRef.current !== null || asset.prep?.crop !== undefined
       // 전체 초기화다. 배경 제거 베이스도 함께 버린다. 남겨 두면 이 뒤의 EASY 자르기가
       // 방금 되돌린 배경 제거를 다시 끌어온다.
       setPrepBase(asset.id, null)
@@ -688,10 +696,8 @@ function PrepEditor({ asset }: { asset: AssetRef }) {
       // 캔버스는 이 패널이 기억하지 못하므로 prepOriginals 스냅샷으로 되돌린다
       // (trimAsset.restoreAssetOriginal 과 같은 출처. 두 되돌리기가 갈리면 안 된다).
       const before = canvasBeforeRef.current ?? getPrepOriginalCanvas(asset.id)
-      if (before) {
-        store.setCanvasSize(before.w, before.h)
-        canvasBeforeRef.current = null
-      }
+      if (before && wasCropped) store.setCanvasSize(before.w, before.h)
+      canvasBeforeRef.current = null
       setApplied(null)
     })
   }

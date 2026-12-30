@@ -27,16 +27,24 @@ export function particleLoops(
   return Math.max(1, Math.round(durationFrames / Math.max(2, baseFrames)))
 }
 
-/** 문서 프레임을 엔진의 t ∈ [0,1) 로 옮긴다. */
+/**
+ * 문서 프레임을 엔진의 t ∈ [0,1) 로 옮긴다.
+ *
+ * hold(끊어 찍기)가 2 이상이면 그 칸 수만큼 같은 그림을 붙든다. 2컷 / 3컷으로 찍은
+ * 손그림 애니메이션의 툭툭 끊기는 맛이 여기서 나온다. 프레임을 칸의 첫 프레임으로
+ * 내림할 뿐이라 결정론도, 루프 이음매도 그대로다.
+ */
 export function particlePhase(
-  spec: Pick<ParticleSpec, 'speed'>,
+  spec: Pick<ParticleSpec, 'speed'> & { hold?: number },
   frame: number,
   durationFrames: number,
   fps: number,
 ): number {
   if (durationFrames <= 0) return 0
+  const hold = Math.max(1, Math.round(spec.hold ?? 1))
+  const f = hold > 1 ? Math.floor(frame / hold) * hold : frame
   const loops = particleLoops(spec, durationFrames, fps)
-  const t = (frame * loops) / durationFrames
+  const t = (f * loops) / durationFrames
   return t - Math.floor(t)
 }
 

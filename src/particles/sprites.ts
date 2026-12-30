@@ -58,6 +58,386 @@ const ctx2d = (c: HTMLCanvasElement): CanvasRenderingContext2D => {
   return g
 }
 
+// ---------- 실루엣 글리프 ----------
+// 전부 반지름 1 인 단위 좌표에 그린다. 호출하는 쪽이 translate / scale 을 걸어 둔다.
+// 난수는 (variant, 순번) 정수 해시뿐이라 같은 variant 는 언제나 같은 모양이다.
+
+/** 실루엣 스프라이트. s 는 그릴 때 곱해야 하는 배율이다 (큰 것은 줄여서 만들어 둔다). */
+export interface Spr {
+  c: HTMLCanvasElement
+  s: number
+}
+
+function gh(a: number, b: number): number {
+  let x = (Math.imul(a | 0, 0x9e3779b1) ^ Math.imul((b | 0) + 0x7f4a7c15, 0x85ebca6b)) | 0
+  x ^= x >>> 15
+  x = Math.imul(x, 0x2c1b3c6d)
+  x ^= x >>> 12
+  x = Math.imul(x, 0x297a2d39)
+  x ^= x >>> 15
+  return (x >>> 0) / 4294967296
+}
+
+function starPath(g: CanvasRenderingContext2D, n: number, ro: number, ri: number): void {
+  g.beginPath()
+  for (let i = 0; i < n * 2; i++) {
+    const r = i % 2 ? ri : ro
+    const a = (i * Math.PI) / n - Math.PI / 2
+    const x = Math.cos(a) * r
+    const y = Math.sin(a) * r
+    if (i) g.lineTo(x, y)
+    else g.moveTo(x, y)
+  }
+  g.closePath()
+}
+
+/** 새. 오른쪽(+x)을 보고 난다. f = -1(날개 내림) … 1(날개 올림). */
+function birdPath(g: CanvasRenderingContext2D, f: number): void {
+  const af = Math.abs(f)
+  // 먼 쪽 날개: 조금 작고 앞으로 나가 있어 두 장이 겹쳐 보이지 않는다
+  g.beginPath()
+  g.moveTo(0.26, -0.02)
+  g.quadraticCurveTo(0.34 - 0.04 * af, -0.52 * f, 0.16 - 0.10 * af, -0.82 * f)
+  g.quadraticCurveTo(-0.02, -0.34 * f, -0.10, 0.02)
+  g.closePath()
+  g.fill()
+  // 가까운 쪽 날개
+  g.beginPath()
+  g.moveTo(0.20, -0.03)
+  g.quadraticCurveTo(0.14 - 0.06 * af, -0.62 * f, -0.30 - 0.12 * af, -0.98 * f)
+  g.quadraticCurveTo(-0.34, -0.36 * f, -0.24, 0.03)
+  g.closePath()
+  g.fill()
+  // 몸통
+  g.beginPath()
+  g.ellipse(0, 0, 0.44, 0.125, 0, 0, TAU)
+  g.fill()
+  // 머리와 부리
+  g.beginPath()
+  g.arc(0.43, -0.035, 0.115, 0, TAU)
+  g.fill()
+  g.beginPath()
+  g.moveTo(0.50, -0.085)
+  g.lineTo(0.76, -0.005)
+  g.lineTo(0.50, 0.03)
+  g.closePath()
+  g.fill()
+  // 꽁지
+  g.beginPath()
+  g.moveTo(-0.34, -0.07)
+  g.lineTo(-0.92, -0.13)
+  g.lineTo(-0.86, 0.10)
+  g.lineTo(-0.34, 0.07)
+  g.closePath()
+  g.fill()
+}
+
+/** 박쥐. 정면에서 본 모양이라 좌우 대칭이다. */
+function batPath(g: CanvasRenderingContext2D, f: number): void {
+  for (const sx of [-1, 1]) {
+    g.beginPath()
+    g.moveTo(sx * 0.10, -0.10)
+    g.quadraticCurveTo(sx * 0.45, -0.42 - 0.30 * f, sx * 1.0, -0.20 - 0.55 * f)
+    g.quadraticCurveTo(sx * 0.86, 0.02 - 0.32 * f, sx * 0.74, 0.16 - 0.34 * f)
+    g.quadraticCurveTo(sx * 0.62, -0.02 - 0.18 * f, sx * 0.48, 0.20 - 0.18 * f)
+    g.quadraticCurveTo(sx * 0.36, 0.02 - 0.08 * f, sx * 0.20, 0.22)
+    g.lineTo(sx * 0.06, 0.16)
+    g.closePath()
+    g.fill()
+    // 귀
+    g.beginPath()
+    g.moveTo(sx * 0.02, -0.20)
+    g.lineTo(sx * 0.12, -0.40)
+    g.lineTo(sx * 0.15, -0.16)
+    g.closePath()
+    g.fill()
+  }
+  g.beginPath()
+  g.ellipse(0, 0.02, 0.13, 0.22, 0, 0, TAU)
+  g.fill()
+  g.beginPath()
+  g.arc(0, -0.17, 0.10, 0, TAU)
+  g.fill()
+}
+
+/** 나비. 위에서 본 모양이고 위(-y)를 보고 난다. f 는 날개 벌어짐이다. */
+function butterflyPath(g: CanvasRenderingContext2D, f: number): void {
+  const w = 0.22 + 0.78 * ((f + 1) / 2)
+  for (const sx of [-1, 1]) {
+    g.beginPath()
+    g.moveTo(0, -0.12)
+    g.bezierCurveTo(sx * 0.30 * w, -1.05, sx * 1.05 * w, -0.86, sx * 0.86 * w, -0.24)
+    g.bezierCurveTo(sx * 0.74 * w, 0.02, sx * 0.24 * w, 0.06, 0, 0.02)
+    g.closePath()
+    g.fill()
+    g.beginPath()
+    g.moveTo(0, 0.04)
+    g.bezierCurveTo(sx * 0.50 * w, 0.02, sx * 0.80 * w, 0.42, sx * 0.50 * w, 0.78)
+    g.bezierCurveTo(sx * 0.30 * w, 0.94, sx * 0.08 * w, 0.52, 0, 0.26)
+    g.closePath()
+    g.fill()
+  }
+  g.beginPath()
+  g.ellipse(0, 0.06, 0.055, 0.46, 0, 0, TAU)
+  g.fill()
+}
+
+/** 각진 조각. variant 마다 꼭짓점 수와 길쭉함이 다르다. */
+function shardPath(g: CanvasRenderingContext2D, v: number): void {
+  const n = 3 + (v % 3)
+  const squash = 0.42 + 0.5 * gh(v * 31 + 7, 99)
+  g.beginPath()
+  for (let i = 0; i < n; i++) {
+    const a = ((i + 0.15 + 0.7 * gh(v * 31 + 7, i)) / n) * TAU
+    const r = 0.5 + 0.5 * gh(v * 17 + 3, i)
+    const x = Math.cos(a) * r
+    const y = Math.sin(a) * r * squash
+    if (i) g.lineTo(x, y)
+    else g.moveTo(x, y)
+  }
+  g.closePath()
+}
+
+function featherPath(g: CanvasRenderingContext2D, v: number): void {
+  const lean = (gh(v * 13 + 1, 0) - 0.5) * 0.16
+  g.beginPath()
+  g.moveTo(lean, -1)
+  g.bezierCurveTo(0.46, -0.62, 0.40, 0.34, 0.05, 0.86)
+  g.lineTo(0.02, 1)
+  g.lineTo(-0.02, 1)
+  g.lineTo(-0.05, 0.86)
+  g.bezierCurveTo(-0.40, 0.34, -0.46, -0.62, lean, -1)
+  g.closePath()
+  g.fill()
+  // 깃이 갈라진 자리. 매끈한 타원이면 깃털이 아니라 잎이다.
+  g.save()
+  g.globalCompositeOperation = 'destination-out'
+  for (let i = 0; i < 3; i++) {
+    const side = gh(v * 13 + 1, i + 1) < 0.5 ? -1 : 1
+    const y = -0.55 + 0.42 * i + 0.16 * gh(v * 13 + 1, i + 5)
+    g.beginPath()
+    g.moveTo(side * 0.5, y - 0.02)
+    g.lineTo(side * 0.07, y + 0.13)
+    g.lineTo(side * 0.5, y + 0.07)
+    g.closePath()
+    g.fill()
+  }
+  g.restore()
+}
+
+/** 전경 가지. 가로로 긴 줄기에 곁가지가 붙는다. 흐려서 쓰는 것이라 대강의 덩어리면 된다. */
+function branchPath(g: CanvasRenderingContext2D, v: number): void {
+  const N = 7
+  const xs: number[] = []
+  const ys: number[] = []
+  const ws: number[] = []
+  for (let i = 0; i < N; i++) {
+    const u = i / (N - 1)
+    xs.push(-1 + 2 * u)
+    ys.push((gh(v * 7 + 11, i) - 0.5) * 0.30 + (u - 0.5) * (gh(v * 7 + 11, 40) - 0.5) * 0.8)
+    ws.push(0.17 * (1 - 0.72 * u) + 0.02)
+  }
+  g.beginPath()
+  g.moveTo(xs[0]!, ys[0]! - ws[0]!)
+  for (let i = 1; i < N; i++) g.lineTo(xs[i]!, ys[i]! - ws[i]!)
+  for (let i = N - 1; i >= 0; i--) g.lineTo(xs[i]!, ys[i]! + ws[i]!)
+  g.closePath()
+  g.fill()
+  const forks = 2 + (v % 3)
+  for (let k = 0; k < forks; k++) {
+    const i = 1 + ((gh(v * 7 + 11, 60 + k) * (N - 2)) | 0)
+    const side = k % 2 ? 1 : -1
+    const a = side * (0.45 + 0.75 * gh(v * 7 + 11, 70 + k))
+    const len = 0.30 + 0.38 * gh(v * 7 + 11, 80 + k)
+    const bw = ws[i]! * 0.62
+    const ex = xs[i]! + Math.cos(a) * len
+    const ey = ys[i]! + Math.sin(a) * len
+    g.beginPath()
+    g.moveTo(xs[i]! - bw, ys[i]!)
+    g.lineTo(ex, ey)
+    g.lineTo(xs[i]! + bw, ys[i]!)
+    g.closePath()
+    g.fill()
+    if (gh(v * 7 + 11, 90 + k) < 0.6) {
+      // 가지 끝의 잎
+      g.beginPath()
+      g.ellipse(ex, ey, 0.17, 0.065, a, 0, TAU)
+      g.fill()
+    }
+  }
+}
+
+function bladePath(g: CanvasRenderingContext2D, v: number): void {
+  const b1 = 0.30 + 0.26 * gh(v * 5 + 2, 0)
+  const b2 = (gh(v * 5 + 2, 1) - 0.5) * 0.24
+  g.beginPath()
+  g.moveTo(-1, 0.02)
+  g.quadraticCurveTo(-0.05, -b1 * 1.6, 1, 0.06)
+  g.quadraticCurveTo(0.10, b2 + 0.10, -1, 0.02)
+  g.closePath()
+}
+
+function blobPath(g: CanvasRenderingContext2D, v: number): void {
+  const N = 9
+  const px: number[] = []
+  const py: number[] = []
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU
+    const r = 0.52 + 0.42 * gh(v * 3 + 9, i)
+    px.push(Math.cos(a) * r)
+    py.push(Math.sin(a) * r * 0.78)
+  }
+  g.beginPath()
+  g.moveTo((px[N - 1]! + px[0]!) / 2, (py[N - 1]! + py[0]!) / 2)
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N
+    g.quadraticCurveTo(px[i]!, py[i]!, (px[i]! + px[j]!) / 2, (py[i]! + py[j]!) / 2)
+  }
+  g.closePath()
+}
+
+/** 단위 좌표에 글리프 하나를 그린다. 호출 전에 중심 이동과 배율이 걸려 있어야 한다. */
+function drawGlyph(g: CanvasRenderingContext2D, kind: string, v: number, css: string): void {
+  const solid = 'rgba(' + css + ',1)'
+  g.fillStyle = solid
+  switch (kind) {
+    case 'heart': {
+      g.beginPath()
+      g.moveTo(0, 0.86)
+      g.bezierCurveTo(-1.18, 0.06, -0.76, -0.98, 0, -0.38)
+      g.bezierCurveTo(0.76, -0.98, 1.18, 0.06, 0, 0.86)
+      g.closePath()
+      g.fill()
+      // 볼록해 보이게 하는 작은 반사광
+      g.fillStyle = 'rgba(255,255,255,0.30)'
+      g.beginPath()
+      g.ellipse(-0.36, -0.34, 0.20, 0.12, -0.6, 0, TAU)
+      g.fill()
+      return
+    }
+    case 'star': {
+      starPath(g, 5, 0.98, 0.44)
+      g.lineJoin = 'round'
+      g.fill()
+      return
+    }
+    case 'bubble': {
+      const rg = g.createRadialGradient(0, 0, 0.35, 0, 0, 0.92)
+      rg.addColorStop(0, 'rgba(' + css + ',0.03)')
+      rg.addColorStop(0.8, 'rgba(' + css + ',0.16)')
+      rg.addColorStop(1, 'rgba(' + css + ',0.42)')
+      g.fillStyle = rg
+      g.beginPath()
+      g.arc(0, 0, 0.92, 0, TAU)
+      g.fill()
+      g.strokeStyle = 'rgba(' + css + ',0.85)'
+      g.lineWidth = 0.055
+      g.stroke()
+      g.fillStyle = 'rgba(255,255,255,0.80)'
+      g.beginPath()
+      g.ellipse(-0.40, -0.44, 0.20, 0.10, -0.75, 0, TAU)
+      g.fill()
+      g.fillStyle = 'rgba(255,255,255,0.35)'
+      g.beginPath()
+      g.ellipse(0.46, 0.46, 0.10, 0.05, -0.75, 0, TAU)
+      g.fill()
+      return
+    }
+    case 'rect': {
+      g.fillRect(-0.62, -0.88, 1.24, 1.76)
+      // 종이의 접힌 결. 한쪽이 살짝 밝다.
+      const lg = g.createLinearGradient(-0.62, 0, 0.62, 0)
+      lg.addColorStop(0, 'rgba(255,255,255,0.22)')
+      lg.addColorStop(0.5, 'rgba(255,255,255,0)')
+      lg.addColorStop(1, 'rgba(0,0,0,0.16)')
+      g.fillStyle = lg
+      g.fillRect(-0.62, -0.88, 1.24, 1.76)
+      return
+    }
+    case 'ribbon': {
+      g.beginPath()
+      const hw = 0.17
+      for (let i = 0; i <= 12; i++) {
+        const y = -1 + (2 * i) / 12
+        const x = 0.26 * Math.sin(y * Math.PI * 1.2 + v) - hw
+        if (i) g.lineTo(x, y)
+        else g.moveTo(x, y)
+      }
+      for (let i = 12; i >= 0; i--) {
+        const y = -1 + (2 * i) / 12
+        g.lineTo(0.26 * Math.sin(y * Math.PI * 1.2 + v) + hw, y)
+      }
+      g.closePath()
+      g.fill()
+      return
+    }
+    case 'circle': {
+      g.beginPath()
+      g.arc(0, 0, 0.78, 0, TAU)
+      g.fill()
+      return
+    }
+    case 'tri': {
+      g.beginPath()
+      g.moveTo(0, -0.92)
+      g.lineTo(0.86, 0.66)
+      g.lineTo(-0.86, 0.66)
+      g.closePath()
+      g.fill()
+      return
+    }
+    case 'shard': {
+      shardPath(g, v)
+      g.fill()
+      return
+    }
+    case 'feather': {
+      featherPath(g, v)
+      return
+    }
+    case 'strip': {
+      g.beginPath()
+      g.moveTo(-0.07, -1)
+      g.lineTo(0.13, -0.28)
+      g.lineTo(0.05, 1)
+      g.lineTo(-0.11, 0.36)
+      g.closePath()
+      g.fill()
+      return
+    }
+    case 'bird': {
+      birdPath(g, v / 4 - 1)
+      return
+    }
+    case 'bat': {
+      batPath(g, v / 4 - 1)
+      return
+    }
+    case 'butterfly': {
+      butterflyPath(g, v / 4 - 1)
+      return
+    }
+    case 'branch': {
+      branchPath(g, v)
+      return
+    }
+    case 'blade': {
+      bladePath(g, v)
+      g.fill()
+      return
+    }
+    default: {
+      blobPath(g, v)
+      g.fill()
+    }
+  }
+}
+
+// 큰 글리프를 제 크기로 만들면 4000px 캔버스에서 한 장이 수천만 픽셀이다.
+// 흐린 것은 어차피 해상도가 필요 없으니 더 작게 만들어 늘여 그린다.
+const GLYPH_CAP = 384
+const GLYPH_CAP_SOFT = 144
+
 // 개수만으로 끊으면 두 가지가 동시에 어긋난다. 작은 스프라이트는 한 프레임 분량이 상한을 넘겨
 // 매 프레임 전부 다시 그려지고, 큰 스프라이트는 몇 백 장만으로 수 GB를 물고 있는다.
 // 그래서 개수와 픽셀 총량을 함께 본다.
@@ -288,6 +668,37 @@ export class SpriteCache {
     g.fillRect(0, 0, S, S)
     g.filter = 'none'
     return this.set(key, c)
+  }
+
+  /**
+   * 실루엣 글리프. px 는 반지름이다. 돌려주는 s 를 곱해 그려야 제 크기가 된다.
+   *
+   * 큰 것과 흐린 것은 상한 크기로 한 번만 만들어 나눠 쓴다. 흐림은 크기 대비 비율이라
+   * (qblur) 상한에 걸린 스프라이트는 크기가 달라도 같은 한 장이다.
+   */
+  glyph(kind: string, variant: number, px: number, css: string, blur: number): Spr {
+    px = Math.max(1, qsize(px, 0.5))
+    blur = qblur(blur || 0, px)
+    const ratio = blur / px
+    const cap = ratio >= 0.08 ? GLYPH_CAP_SOFT : GLYPH_CAP
+    const capped = px > cap
+    const R = capped ? cap : px
+    const s = px / R
+    const b = capped ? Math.round(ratio * cap * 100) / 100 : blur
+    const key = 'g' + kind + '|' + variant + '|' + R + '|' + b + '|' + css
+    const hit = this.get(key)
+    if (hit) return { c: hit, s }
+    const pad = Math.ceil(b * 2.6) + 2
+    const S = Math.max(3, Math.ceil(R * 2) + 2 + pad * 2)
+    const c = document.createElement('canvas')
+    c.width = c.height = S
+    const g = ctx2d(c)
+    if (b > 0) g.filter = 'blur(' + b + 'px)'
+    g.translate(S / 2, S / 2)
+    g.scale(R, R)
+    drawGlyph(g, kind, variant, css)
+    g.filter = 'none'
+    return { c: this.set(key, c), s }
   }
 
   /** 꽃잎 / 나뭇잎 */

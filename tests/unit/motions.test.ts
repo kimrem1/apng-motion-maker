@@ -226,10 +226,10 @@ const M3_PRESETS = MOTION_PRESETS.filter(
 
 describe('카탈로그 구성', () => {
   it('아홉 카테고리 구성이 표와 같다', () => {
-    expect(byCategory('appear')).toHaveLength(16)
-    expect(byCategory('disappear')).toHaveLength(9)
-    expect(byCategory('move')).toHaveLength(14)
-    expect(byCategory('attention')).toHaveLength(14)
+    expect(byCategory('appear')).toHaveLength(19)
+    expect(byCategory('disappear')).toHaveLength(14)
+    expect(byCategory('move')).toHaveLength(16)
+    expect(byCategory('attention')).toHaveLength(19)
     expect(byCategory('kenburns')).toHaveLength(4)
     expect(byCategory('shake')).toHaveLength(12)
     expect(byCategory('boil')).toHaveLength(5)
@@ -237,10 +237,10 @@ describe('카탈로그 구성', () => {
     expect(byCategory('combo')).toHaveLength(4)
   })
 
-  it('전부 합쳐 105종이다 (A16 + B9 + C14 + D14 + E4 + F12 + G5 + H8 + I4 + J19)', () => {
+  it('전부 합쳐 120종이다 (A19 + B14 + C16 + D19 + E4 + F12 + G5 + H8 + I4 + J19)', () => {
     const total = CATEGORY_IDS.map((c) => byCategory(c).length).reduce((a, b) => a + b, 0)
-    expect(total).toBe(105)
-    expect(MOTION_PRESETS).toHaveLength(105)
+    expect(total).toBe(120)
+    expect(MOTION_PRESETS).toHaveLength(120)
   })
 
   it('조합 프리셋이 들어와 있다', () => {
@@ -735,5 +735,153 @@ describe('깊이감 흔들기의 역할 배정', () => {
     expect((one.notices ?? []).map((n) => n.code)).toContain('needsSecondLayer')
     const two = emit(preset, { layerCount: 2 })
     expect((two.notices ?? []).map((n) => n.code)).not.toContain('needsSecondLayer')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 뒤에 들어온 프리셋 (presets/extra.ts)
+// ---------------------------------------------------------------------------
+
+describe('뒤에 들어온 프리셋', () => {
+  const get = (id: string): MotionPreset => MOTION_PRESET_BY_ID.get(id)!
+  const trackOf = (e: PresetEmission, prop: string) => e.tracks.find((t) => t.prop === prop)!
+  const values = (e: PresetEmission, prop: string): number[] => {
+    const t = trackOf(e, prop)
+    const out: number[] = []
+    for (let f = 0; f < e.durationFrames; f += 1) out.push(evalTrack(t, f) ?? Number.NaN)
+    return out
+  }
+
+  it('열다섯 종이 제 카테고리에 있다', () => {
+    const want: Record<string, string> = {
+      'drop.bounceIn': 'appear', 'spin.in': 'appear', 'blur.in': 'appear',
+      'zoom.popOut': 'disappear', 'zoom.upOut': 'disappear', 'spin.out': 'disappear',
+      'drop.out': 'disappear', 'blur.out': 'disappear',
+      'float.bob': 'move', 'orbit.circle': 'move',
+      'bounce.hop': 'attention', 'swing.pendulum': 'attention', 'heart.beat': 'attention',
+      'attn.tada': 'attention', 'attn.rubber': 'attention',
+    }
+    for (const [id, category] of Object.entries(want)) {
+      expect(get(id), id).toBeDefined()
+      expect(get(id).category, id).toBe(category)
+    }
+  })
+
+  it('길이가 아주 짧아도 요청한 길이를 넘기지 않는다', () => {
+    // 비율로 적은 키가 같은 프레임에 겹치면 뒤로 밀려 길이가 늘어나기 쉽다.
+    for (const preset of MOTION_PRESETS) {
+      if (!preset.id.match(/^(drop|spin|blur|float|orbit|bounce|swing|heart|attn)\.|^zoom\.(popOut|upOut)$/)) continue
+      for (const frames of [3, 4, 5, 7, 9]) {
+        const e = emit(preset, { durationFrames: frames })
+        expect(e.durationFrames, `${preset.id} @ ${frames}`).toBe(frames)
+        for (const t of e.tracks) {
+          expect(t.keys[t.keys.length - 1]!.f, `${preset.id}.${t.prop} @ ${frames}`).toBeLessThanOrEqual(frames)
+        }
+      }
+    }
+  })
+
+  it('통통 튀기는 바닥에서 시작해 바닥으로 돌아오고, 땅 밑으로 꺼지지 않는다', () => {
+    const e = emit(get('bounce.hop'))
+    const y = values(e, 'translateY')
+    expect(y[0]).toBeCloseTo(0, 9)
+    for (const v of y) expect(v).toBeLessThanOrEqual(1e-9)
+    expect(Math.min(...y)).toBeLessThan(-1)
+    // 눌릴 때 발이 바닥에 붙어 있도록 기준점이 아래 가운데다.
+    expect(e.anchor).toEqual([0.5, 1])
+  })
+
+  it('통통 튀기는 바닥에서 납작하고 공중에서는 제 모양이다', () => {
+    const e = emit(get('bounce.hop'))
+    const sx = values(e, 'scaleX')
+    const sy = values(e, 'scaleY')
+    expect(sx[0]).toBeGreaterThan(1)
+    expect(sy[0]).toBeLessThan(1)
+    const mid = Math.round(e.durationFrames / 2)
+    expect(sx[mid]).toBeCloseTo(1, 6)
+    expect(sy[mid]).toBeCloseTo(1, 6)
+  })
+
+  it('떨어져 튕기며 등장은 위에서 시작해 제자리에 앉고, 바닥을 뚫지 않는다', () => {
+    const e = emit(get('drop.bounceIn'))
+    const y = values(e, 'translateY')
+    expect(y[0]).toBeLessThan(-5)
+    expect(y[y.length - 1]).toBeCloseTo(0, 9)
+    for (const v of y) expect(v).toBeLessThanOrEqual(1e-9)
+  })
+
+  it('튕기는 정도가 0 이면 한 번 떨어지고 끝이다', () => {
+    const e = emit(get('drop.bounceIn'), { params: { bounce: 0 } })
+    const y = values(e, 'translateY')
+    // 처음 바닥에 닿은 뒤로는 다시 뜨지 않는다.
+    const landed = y.findIndex((v) => Math.abs(v) < 1e-9)
+    expect(landed).toBeGreaterThan(0)
+    for (const v of y.slice(landed)) expect(Math.abs(v)).toBeLessThan(1e-9)
+  })
+
+  it('매달려 흔들은 기운 쪽의 반대로 몸이 간다 (축이 위에 있다)', () => {
+    // 양의 회전이 시계 방향이다. 위에 매달린 것이 시계 방향으로 기울면 몸은 왼쪽으로 간다.
+    const e = emit(get('swing.pendulum'))
+    const rot = values(e, 'rotate')
+    const x = values(e, 'translateX')
+    for (let f = 0; f < rot.length; f += 1) {
+      if (Math.abs(rot[f]!) < 0.5) continue
+      expect(Math.sign(x[f]!), `frame ${f}`).toBe(-Math.sign(rot[f]!))
+    }
+    // 기준점은 옮기지 않는다. 가장자리 기준점은 담기가 풀지 못한다.
+    expect(e.anchor).toBeUndefined()
+  })
+
+  it('빙글 돌기는 반지름이 일정한 원이다', () => {
+    const e = emit(get('orbit.circle'))
+    const x = values(e, 'translateX')
+    const y = values(e, 'translateY')
+    const r0 = Math.hypot(x[0]!, y[0]!)
+    expect(r0).toBeGreaterThan(0.5)
+    for (let f = 0; f < x.length; f += 1) {
+      // 직선으로 이은 다각형이라 변의 가운데에서 조금 안쪽으로 들어온다.
+      expect(Math.hypot(x[f]!, y[f]!) / r0, `frame ${f}`).toBeGreaterThan(0.97)
+      expect(Math.hypot(x[f]!, y[f]!) / r0, `frame ${f}`).toBeLessThan(1.0001)
+    }
+  })
+
+  it('빙글 돌기의 방향 선택지가 실제로 반대로 돈다', () => {
+    const cw = emit(get('orbit.circle'), { params: { direction: 'cw' } })
+    const ccw = emit(get('orbit.circle'), { params: { direction: 'ccw' } })
+    const q = Math.round(cw.durationFrames / 4)
+    // 화면 좌표는 y 가 아래로 자란다. 시계 방향이면 오른쪽에서 출발해 아래로 간다.
+    expect(values(cw, 'translateY')[q]).toBeGreaterThan(0)
+    expect(values(ccw, 'translateY')[q]).toBeLessThan(0)
+  })
+
+  it('심장 박동은 두 번 뛰고, 둘째가 첫째보다 약하다', () => {
+    const e = emit(get('heart.beat'))
+    const s = values(e, 'scale')
+    const peaks: number[] = []
+    for (let f = 1; f < s.length - 1; f += 1) {
+      if (s[f]! > s[f - 1]! && s[f]! >= s[f + 1]! && s[f]! > 1.005) peaks.push(s[f]!)
+    }
+    expect(peaks).toHaveLength(2)
+    expect(peaks[1]).toBeLessThan(peaks[0]!)
+    for (const v of s) expect(v).toBeGreaterThanOrEqual(1 - 1e-9)
+  })
+
+  it('돌면서 등장은 바로 선 채로 끝나고, 돌면서 사라지기는 바로 선 채로 시작한다', () => {
+    const inn = trackOf(emit(get('spin.in')), 'rotate')
+    expect(inn.keys[inn.keys.length - 1]!.v).toBe(0)
+    expect(inn.keys[0]!.v).not.toBe(0)
+    const out = trackOf(emit(get('spin.out')), 'rotate')
+    expect(out.keys[0]!.v).toBe(0)
+    expect(out.keys[out.keys.length - 1]!.v).not.toBe(0)
+  })
+
+  it('흐림 등장과 흐림 사라짐은 서로의 거울이다', () => {
+    const inn = trackOf(emit(get('blur.in')), 'blur')
+    const out = trackOf(emit(get('blur.out')), 'blur')
+    expect(inn.unit).toBe('px')
+    expect(inn.keys[0]!.v).toBeGreaterThan(0)
+    expect(inn.keys[inn.keys.length - 1]!.v).toBe(0)
+    expect(out.keys[0]!.v).toBe(0)
+    expect(out.keys[out.keys.length - 1]!.v).toBe(inn.keys[0]!.v)
   })
 })

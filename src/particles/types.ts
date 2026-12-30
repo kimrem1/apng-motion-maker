@@ -18,6 +18,23 @@ export type EffectKey =
   | 'ripple'
   | 'caustic'
   | 'bloom'
+  // 아래는 뒤에 들어온 효과다. 그리는 코드는 extra.ts 에 있다.
+  | 'confetti'
+  | 'firework'
+  | 'float'
+  | 'ember'
+  | 'meteor'
+  | 'rays'
+  | 'speedline'
+  | 'glitter'
+  | 'lightning'
+  | 'smoke'
+  | 'lightleak'
+  | 'swirl'
+  | 'flock'
+  | 'sweep'
+  | 'shard'
+  | 'inkline'
 
 export type ViewKey = 'flat' | 'toward' | 'ground'
 export type BlendKey = 'normal' | 'screen'
@@ -52,6 +69,12 @@ export interface ParticleParams {
   blurAmt: number
   blurFocus: number
   blurRand: number
+  /**
+   * 끊어 찍기. 이 프레임 수마다 한 번만 그림을 갱신한다. 1 이면 매 프레임이다.
+   * 2 가 애니메이션의 "2컷 스텝" 이다. 손으로 그린 듯 툭툭 끊기고, 같은 프레임이
+   * 이어지므로 결과 파일도 작아진다.
+   */
+  hold: number
 }
 
 export interface ParticleSpec extends ParticleParams {

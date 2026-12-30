@@ -55,7 +55,11 @@ export function cutRanges(cuts: readonly CutSpec[]): CutRange[] {
   let cursor = 0
   for (let i = 0; i < cuts.length; i += 1) {
     const cut = cuts[i]!
-    const cross = i === 0 ? 0 : Math.min(cut.crossFrames, Math.max(0, cut.frames - 1))
+    // 겹침은 앞 컷 길이도 넘지 못한다. 넘으면 이 컷이 앞 컷보다 먼저 시작해
+    // 두 칸 앞 컷까지 덮는다.
+    const prevFrames = i === 0 ? 0 : Math.max(CUT_FRAMES_MIN, cuts[i - 1]!.frames)
+    const cross =
+      i === 0 ? 0 : Math.max(0, Math.min(cut.crossFrames, cut.frames - 1, prevFrames - 1))
     const start = Math.max(0, cursor - cross)
     const end = start + Math.max(CUT_FRAMES_MIN, cut.frames) - 1
     out.push({ id: cut.id, name: cut.name, start, end, crossFrames: cross, index: i })

@@ -359,6 +359,7 @@ interface DragView {
 export function LayerPanel() {
   const layers = useDocumentStore((s) => s.doc.layers)
   const removeLayer = useDocumentStore((s) => s.removeLayer)
+  const removeLayers = useDocumentStore((s) => s.removeLayers)
   const setLayerFlag = useDocumentStore((s) => s.setLayerFlag)
   const setAllLayersFlag = useDocumentStore((s) => s.setAllLayersFlag)
   const setLayerName = useDocumentStore((s) => s.setLayerName)
@@ -555,7 +556,11 @@ export function LayerPanel() {
     setDraftName(layer.name)
   }, [])
 
+  /** Esc 로 취소하는 도중인가. cancelRename 이 세우고 commitRename 이 읽는다. */
+  const renameCancelledRef = useRef(false)
+
   const commitRename = useCallback(() => {
+    if (renameCancelledRef.current) return
     const id = editingId
     if (!id) return
     const name = draftName.trim()
@@ -566,8 +571,14 @@ export function LayerPanel() {
 
   const cancelRename = useCallback(() => {
     const id = editingId
+    /*
+     * 아래 focus() 가 아직 마운트된 입력의 blur 를 동기로 일으키고, blur 는 저장
+     * (commitRename)이다. 표시해 두지 않으면 Esc 가 취소가 아니라 저장이 된다.
+     */
+    renameCancelledRef.current = true
     setEditingId(null)
     if (id) rowRefs.current.get(id)?.focus()
+    renameCancelledRef.current = false
   }, [editingId])
 
   // -------------------------------------------------------------------------
@@ -575,6 +586,16 @@ export function LayerPanel() {
   // -------------------------------------------------------------------------
 
   function onRowKeyDown(e: ReactKeyboardEvent<HTMLLIElement>, layer: Layer, di: number): void {
+    /*
+     * 행 안의 컨트롤(합성 모드 셀렉트, 눈/자물쇠 버튼)이 받은 키는 그 컨트롤의 것이다.
+     * 가리지 않으면 셀렉트에서 화살표가 값 대신 레이어 선택을 옮기고, Backspace 가
+     * 레이어를 지우고, 버튼의 Space 가 표시 토글과 겹친다.
+     */
+    if (e.target !== e.currentTarget) {
+      const el = e.target as HTMLElement
+      if (typeof el.closest === 'function' && el.closest('select, input, textarea, button')) return
+    }
+
     const total = orderedIds.length
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -669,7 +690,11 @@ export function LayerPanel() {
        * 포커스가 body 로 빠지고, 선택도 죽은 id 라 정리가 비워 버린다. 이 코드의
        * 목적이 폴더에서만 정확히 반대로 동작했다.
        */
-      const doomed = withFolderContents(layers, [layer.id])
+      // 여러 장을 골라 둔 채 그중 한 행에서 누르면 고른 것 전부를 지운다.
+      // 전역 Delete(캔버스에 포커스가 있을 때)와 같은 결과여야 한다.
+      const targets =
+        selectedIds.length > 1 && selectedIds.includes(layer.id) ? [...selectedIds] : [layer.id]
+      const doomed = withFolderContents(layers, targets)
       const survivor = (from: number, step: number): string | null => {
         for (let i = from; i >= 0 && i < orderedIds.length; i += step) {
           const id = orderedIds[i]
@@ -679,7 +704,8 @@ export function LayerPanel() {
       }
       const neighbour = survivor(di + 1, 1) ?? survivor(di - 1, -1)
 
-      removeLayer(layer.id)
+      if (targets.length > 1) removeLayers(targets)
+      else removeLayer(layer.id)
       if (neighbour) {
         select(neighbour, 'replace', orderedIds.filter((id) => !doomed.has(id)))
         focusRow(neighbour)

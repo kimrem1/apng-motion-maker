@@ -231,8 +231,12 @@ describe('카탈로그 전체 회귀', () => {
     // 글자 12종은 오브제에 걸었을 때 자기 크기의 배수만큼 밖에서 출발한다. 담기가
     // 그 출발점까지 담으려 들면 등장이 끝난 뒤에도 그림이 작아진 채로 남는다
     // (presets/text.ts exitsFrame). 글자 레이어에서는 상자가 제자리라 영향이 없다.
+    // 떨어져 튕기며 등장 / 떨어지며 사라지기는 슬라이드 등장·사라짐과 같다. 프레임 밖에서
+    // 떨어져 들어오고 밖으로 떨어져 나가는 것이 그 모션의 정의다.
     expect(exiting.sort()).toEqual([
       'combo.slideFadeGlitch',
+      'drop.bounceIn',
+      'drop.out',
       'flip3d.cardIn',
       'flip3d.cardOut',
       'flip3d.hingeIn',

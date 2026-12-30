@@ -287,6 +287,21 @@ export function applyPresetToDocument(presetId: string): PresetApplyReport {
 
 
 /**
+ * 이 프리셋이 "지금 고른 레이어" 에 걸려 있는가. 카드의 켜짐 표시와 끄기 토글이 쓴다.
+ *
+ * appliedId 만 보면 안 된다. 레이어 A 에 건 프리셋을 레이어 B 에도 걸려고 같은 카드를
+ * 누르면, 끄기로 읽혀 A 의 모션이 빠지고 B 에는 아무것도 걸리지 않는다.
+ * presetRef.layerId 가 없는 옛 문서는 대상을 가릴 수 없으므로 예전처럼 켜진 것으로 본다.
+ */
+export function isPresetOnTarget(presetId: string): boolean {
+  if (usePresetUiStore.getState().appliedId !== presetId) return false
+  const ref = useDocumentStore.getState().doc.presetRef
+  if (!ref) return false
+  const owner = ref.layerId
+  return owner === undefined || owner === resolveTargetLayerId()
+}
+
+/**
  * 지금 걸린 프리셋을 걷어낸다. 같은 카드를 한 번 더 누르는 경로다.
  *
  * 프리셋이 심은 것만 지운다. 사용자가 인스펙터에서 직접 만든 트랙과 이펙트는
