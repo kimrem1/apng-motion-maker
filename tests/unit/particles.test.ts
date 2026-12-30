@@ -222,10 +222,21 @@ describe('효과 카탈로그', () => {
     // 새 효과를 붙이면서 기존 분기의 난수 소비가 한 번이라도 달라지면 저장해 둔
     // 문서의 배치가 통째로 바뀐다. 효과를 열여섯 개 더하기 전의 엔진에서 뽑아 둔
     // 입자 배열의 체크섬이다 (시드 7, 기본값). 이 값이 바뀌면 옛 문서가 달라진다.
-    for (const [e, sum] of Object.entries(LEGACY_CHECKSUM)) {
+    //
+    // 숫자는 유효 9자리로 맞춘 뒤 센다. 입자 크기 분포가 Math.pow 를 쓰는데, 그 마지막
+    // 자리가 운영체제의 수학 라이브러리에 따라 다르다 (Windows 와 Linux 가 1ulp 어긋난다).
+    // 통째로 세면 내 컴퓨터에서는 통과하고 배포 서버에서는 실패한다. 난수 소비가
+    // 달라지면 값이 통째로 바뀌므로 9자리로도 놓치지 않는다.
+    const actual: Record<string, string> = {}
+    for (const e of Object.keys(LEGACY_CHECKSUM)) {
       const parts = buildParticles(defaultParticleSpec(e as keyof typeof LEGACY_CHECKSUM))
-      expect(fnv1a(JSON.stringify(parts)), e).toBe(sum)
+      const text = JSON.stringify(parts, (_key, v: unknown) =>
+        typeof v === 'number' ? Number(v.toPrecision(9)) : v,
+      )
+      actual[e] = fnv1a(text)
     }
+    // 한꺼번에 견준다. 하나씩 견주면 첫 실패에서 멈춰 나머지가 어떤지 알 수 없다.
+    expect(actual).toEqual(LEGACY_CHECKSUM)
   })
 
   it('빠른 스타일은 전부 슬라이더 범위 안의 값만 쓴다', () => {
@@ -268,18 +279,18 @@ describe('효과 카탈로그', () => {
 })
 
 const LEGACY_CHECKSUM = {
-  rain: 'df911eca',
-  snow: '1f453984',
-  dust: 'abef3466',
-  flare: '55ec9674',
-  sparkle: 'ba1ffaad',
-  petal: '4e6668ed',
-  fog: '66dfff15',
-  firefly: '98a7efc7',
-  bokeh: 'b222ec1e',
-  ripple: '8bccfb67',
-  caustic: '859e176b',
-  bloom: '72574477',
+  rain: '1260433a',
+  snow: '9baa60ed',
+  dust: '71d282af',
+  flare: '99764a61',
+  sparkle: 'cb54160c',
+  petal: '4cd4df05',
+  fog: 'cc375223',
+  firefly: '4a146535',
+  bokeh: '36e3fcfa',
+  ripple: '8b559dfd',
+  caustic: '11a2d987',
+  bloom: 'c1286397',
 } as const
 
 /** 문자열 전체를 순서대로 훑는 FNV-1a. 값 하나, 순서 하나만 달라도 바뀐다. */
