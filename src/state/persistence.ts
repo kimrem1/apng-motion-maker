@@ -1,5 +1,10 @@
 /**
- * IndexedDB 자동저장과 크래시 복구.
+ * IndexedDB 자동저장과 이어 열기.
+ *
+ * 앱을 다시 열면 마지막으로 저장된 작업을 그대로 이어 연다. 새로고침이든 탭을 닫았다
+ * 다시 연 것이든 브라우저가 죽은 것이든 가리지 않는다. 예전에는 비정상 종료 때만
+ * 복구를 물었는데, 상태 표시줄은 "방금 저장" 이라고 해 놓고 새로고침 한 번에 작업이
+ * 사라졌다.
  *
  * 문서는 800ms 디바운스로 저장한다. 에셋 픽셀은 문서가 바뀔 때마다가 아니라
  * assetRegistry 의 revision 이 바뀔 때만 저장한다. 그림 한 장이 수 MB 인데
@@ -27,11 +32,6 @@ const DB_VERSION = 1
 const SNAPSHOT_LIMIT = 10
 
 const DEBOUNCE_MS = 800
-
-/** 정상 종료 플래그. localStorage 는 beforeunload 에서 동기로 쓸 수 있다. */
-const CLEAN_KEY = 'mm.session.clean'
-
-const META_SESSION = 'session'
 
 interface SnapshotRecord {
   id?: number
@@ -92,40 +92,6 @@ function getDb(): Promise<IDBPDatabase<AutosaveDB>> {
     })
   }
   return dbPromise
-}
-
-// ---------------------------------------------------------------------------
-// 정상 종료 플래그
-// ---------------------------------------------------------------------------
-
-function setCleanFlag(clean: boolean): void {
-  try {
-    window.localStorage.setItem(CLEAN_KEY, clean ? '1' : '0')
-  } catch {
-    // 프라이빗 모드에서 막힐 수 있다. 아래 IndexedDB 미러가 대신한다.
-  }
-  void getDb()
-    .then((db) => db.put('meta', { clean, at: Date.now() }, META_SESSION))
-    .catch(() => {
-      // 플래그 기록 실패로 사용자를 방해하지 않는다. 최악이라도 복구 배너가 한 번 더 뜰 뿐이다.
-    })
-}
-
-async function readCleanFlag(): Promise<boolean> {
-  try {
-    const v = window.localStorage.getItem(CLEAN_KEY)
-    if (v !== null) return v === '1'
-  } catch {
-    // 무시하고 IndexedDB 미러를 본다.
-  }
-  try {
-    const db = await getDb()
-    const meta = await db.get('meta', META_SESSION)
-    return meta?.clean ?? false
-  } catch {
-    // 읽을 수 없으면 '비정상 종료' 쪽으로 기운다. 스냅샷이 없으면 어차피 배너는 안 뜬다.
-    return false
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -216,6 +182,71 @@ async function trimSnapshots(db: IDBPDatabase<AutosaveDB>): Promise<void> {
 
 let docDirty = false
 let assetsDirty = false
+
+// ---------------------------------------------------------------------------
+// 꼬리 저장
+// ---------------------------------------------------------------------------
+
+/**
+ * 닫히는 순간의 문서를 적어 두는 자리.
+ *
+ * 자동저장은 800ms 를 기다렸다 쓰고, IndexedDB 쓰기는 비동기다. 페이지가 닫히는 도중에
+ * 시작한 쓰기는 끝까지 간다는 보장이 없어서 (실제로 버려진다), 마지막으로 손댄 직후에
+ * 새로고침하면 그 변경이 빠진 채로 이어 열렸다. localStorage 는 동기라 닫히는 순간에도
+ * 확실히 남는다. 문서 JSON 만 적는다. 픽셀은 IndexedDB 에 이미 있는 것을 쓴다.
+ */
+const TAIL_KEY = 'mm.autosave.tail'
+/** 꼬리로 이어 열 때의 스냅샷 키. autoIncrement 키는 1 부터라 겹치지 않는다. */
+const TAIL_ID = -1
+
+/**
+ * 마지막으로 IndexedDB 에 다 쓴 문서. 지금 문서와 같으면 꼬리가 필요 없다.
+ *
+ * 시작할 때의 빈 문서도 "쓴 것" 으로 친다 (startAutosave). 안 그러면 이어 열기가 끝나기
+ * 전에 새로고침했을 때 빈 문서가 꼬리로 남아, 다음에 열면 예전 작업 대신 빈 화면이 뜬다.
+ */
+let lastSavedDoc: MotionProject | null = null
+
+function writeTail(): void {
+  const doc = useDocumentStore.getState().doc
+  if (doc === lastSavedDoc) return
+  try {
+    const record: SnapshotRecord = {
+      at: Date.now(),
+      layerCount: doc.layers.length,
+      doc: JSON.stringify(doc),
+    }
+    window.localStorage.setItem(TAIL_KEY, JSON.stringify(record))
+  } catch {
+    // 용량 초과나 프라이빗 모드다. 마지막 0.8초를 잃을 뿐 나머지는 IndexedDB 에 있다.
+  }
+}
+
+function readTail(): SnapshotRecord | null {
+  try {
+    const raw = window.localStorage.getItem(TAIL_KEY)
+    if (raw === null) return null
+    const parsed = JSON.parse(raw) as Partial<SnapshotRecord>
+    if (
+      typeof parsed.at !== 'number' ||
+      typeof parsed.layerCount !== 'number' ||
+      typeof parsed.doc !== 'string'
+    ) {
+      return null
+    }
+    return { at: parsed.at, layerCount: parsed.layerCount, doc: parsed.doc }
+  } catch {
+    return null
+  }
+}
+
+function clearTail(): void {
+  try {
+    window.localStorage.removeItem(TAIL_KEY)
+  } catch {
+    // 지우지 못해도 다음 스냅샷이 더 새것이라 꼬리는 무시된다 (hasRecovery).
+  }
+}
 /**
  * 마지막으로 assets 스토어에 반영한 문서의 에셋 id 집합.
  *
@@ -264,8 +295,9 @@ async function runSave(): Promise<boolean> {
     await db.add('snapshots', { at, layerCount: doc.layers.length, doc: JSON.stringify(doc) })
     await trimSnapshots(db)
 
-    // 저장할 게 생겼다는 것은 이 세션이 작업 중이라는 뜻이다.
-    setCleanFlag(false)
+    // 이 문서까지는 IndexedDB 에 있다. 앞 세션이 남긴 꼬리는 이제 낡은 것이다.
+    lastSavedDoc = doc
+    clearTail()
     setStatus({ state: 'saved', at, message: null })
     return true
   } catch (err) {
@@ -294,6 +326,8 @@ export function startAutosave(options: AutosaveOptions = {}): () => void {
   if (running) return () => {}
   running = true
   onErrorCallback = options.onError ?? null
+  // 시작할 때의 문서는 쓸 것이 없는 문서다 (lastSavedDoc 주석).
+  lastSavedDoc = useDocumentStore.getState().doc
 
   const delay = options.debounceMs ?? DEBOUNCE_MS
   let timer: number | null = null
@@ -322,15 +356,28 @@ export function startAutosave(options: AutosaveOptions = {}): () => void {
   })
 
   /**
-   * 정상 종료 표시.
-   * beforeunload 안에서는 비동기 쓰기가 끝난다는 보장이 없다. localStorage 는 동기라
-   * 여기서 확실히 남는다 (setCleanFlag 안에서 처리한다).
+   * 탭이 가려지거나 닫히는 순간 대기 중인 저장을 바로 내보낸다.
+   *
+   * 디바운스가 800ms 라, 마지막으로 손댄 직후에 닫으면 그 변경이 저장되지 않은 채
+   * 사라진다. 탭이 가려질 때(visibilitychange)는 페이지가 아직 살아 있어 쓰기가 끝까지
+   * 가므로 그때 미리 내보낸다. 닫히는 순간(pagehide)의 비동기 쓰기는 버려지므로,
+   * 그때는 문서를 꼬리로 따로 적는다 (writeTail).
    */
-  const onExit = (): void => {
-    setCleanFlag(true)
+  const flushPending = (): void => {
+    if (timer === null) return
+    window.clearTimeout(timer)
+    timer = null
+    void flush()
   }
-  window.addEventListener('beforeunload', onExit)
-  window.addEventListener('pagehide', onExit)
+  const onHidden = (): void => {
+    if (document.visibilityState === 'hidden') flushPending()
+  }
+  const onPageHide = (): void => {
+    writeTail()
+    flushPending()
+  }
+  document.addEventListener('visibilitychange', onHidden)
+  window.addEventListener('pagehide', onPageHide)
 
   return () => {
     running = false
@@ -338,8 +385,8 @@ export function startAutosave(options: AutosaveOptions = {}): () => void {
     if (timer !== null) window.clearTimeout(timer)
     unsubDoc()
     unsubAssets()
-    window.removeEventListener('beforeunload', onExit)
-    window.removeEventListener('pagehide', onExit)
+    document.removeEventListener('visibilitychange', onHidden)
+    window.removeEventListener('pagehide', onPageHide)
   }
 }
 
@@ -374,17 +421,75 @@ export interface RecoveryInfo {
   layerCount: number
 }
 
-/** 비정상 종료 뒤 남은 작업이 있으면 알려 준다. 없으면 null. */
+/**
+ * 배너가 떠 있는 동안 붙잡아 두는 복구 대상.
+ *
+ * 배너를 띄워 놓고 새 그림을 넣으면 자동저장이 돌기 시작한다. 에셋 id 는 세션마다
+ * a1 부터 다시 세므로 새 그림이 복구 대상의 a1 을 덮어쓰고, 문서에 없는 에셋 정리가
+ * 나머지를 지운다. 스냅샷도 상한을 넘으면 밀려난다. 그 뒤에 [복구] 를 누르면 그림이
+ * 바뀌어 있거나 비어 있다. 그래서 찾은 순간의 문서와 픽셀을 메모리에 들고 있는다.
+ */
+let pendingRecovery: { id: number; doc: string; assets: Map<string, Uint8Array> } | null = null
+
+/**
+ * 이어 열 작업이 있으면 알려 준다. 없으면 null.
+ *
+ * 마지막 스냅샷에 레이어가 있으면 그것이 이어 열 작업이다. 어떻게 닫혔는지는 묻지 않는다.
+ * 레이어를 전부 지우고 닫았다면 마지막 스냅샷이 비어 있으므로 빈 화면으로 시작한다.
+ */
 export async function hasRecovery(): Promise<RecoveryInfo | null> {
   try {
-    if (await readCleanFlag()) return null
     const db = await getDb()
     const snapshot = await latestSnapshot(db)
+
+    /** 이 문서가 쓰는 그림을 DB 에서 모은다. complete 는 하나도 빠지지 않았는가다. */
+    const collect = async (
+      docJson: string,
+    ): Promise<{ assets: Map<string, Uint8Array>; complete: boolean }> => {
+      const assets = new Map<string, Uint8Array>()
+      let complete = true
+      for (const ref of migrateProject(docJson).doc.assets) {
+        const record = await db.get('assets', ref.id)
+        if (record) assets.set(ref.id, record.bytes)
+        else complete = false
+      }
+      return { assets, complete }
+    }
+
+    /*
+     * 닫히는 순간에 적어 둔 꼬리가 마지막 스냅샷보다 새것이면 그쪽이 진짜 마지막이다.
+     * 레이어를 다 지우고 닫았으면 꼬리가 비어 있고, 그때는 이어 열 것이 없다. 옛 스냅샷을
+     * 꺼내 오면 지운 것이 되살아난다.
+     */
+    const tail = readTail()
+    if (tail && (!snapshot || tail.at >= snapshot.at)) {
+      if (tail.layerCount === 0) return null
+      try {
+        const { assets, complete } = await collect(tail.doc)
+        // 그림을 넣자마자 닫았으면 픽셀이 아직 DB 에 없다. 그림 없는 레이어를 여느니
+        // 한 걸음 앞의 스냅샷을 연다.
+        if (complete) {
+          pendingRecovery = { id: TAIL_ID, doc: tail.doc, assets }
+          return { id: TAIL_ID, at: tail.at, layerCount: tail.layerCount }
+        }
+      } catch {
+        // 꼬리를 읽지 못했다. 스냅샷으로 넘어간다.
+      }
+    }
+
     if (!snapshot) return null
-    // 빈 문서는 복구할 것이 없다. 배너만 뜨면 사용자를 혼란스럽게 한다.
+    // 빈 문서는 이어 열 것이 없다.
     if (snapshot.layerCount === 0) return null
     // autoIncrement 라 읽어온 레코드에는 항상 키가 있다.
     if (snapshot.id === undefined) return null
+
+    // 붙잡아 두기에 실패해도 이어 열기는 한다. 그때는 예전처럼 DB 에서 읽는다.
+    try {
+      const { assets } = await collect(snapshot.doc)
+      pendingRecovery = { id: snapshot.id, doc: snapshot.doc, assets }
+    } catch {
+      pendingRecovery = null
+    }
     return { id: snapshot.id, at: snapshot.at, layerCount: snapshot.layerCount }
   } catch {
     return null
@@ -399,30 +504,47 @@ export async function hasRecovery(): Promise<RecoveryInfo | null> {
  */
 export async function restoreRecovery(id?: number): Promise<boolean> {
   try {
-    const db = await getDb()
-    const snapshot =
-      id !== undefined ? ((await db.get('snapshots', id)) ?? null) : await latestSnapshot(db)
-    if (!snapshot) return false
-    // hasRecovery 의 가드와 짝이다. 빈 스냅샷으로 작업을 덮지 않는다.
-    if (snapshot.layerCount === 0) return false
+    const held = pendingRecovery && (id === undefined || pendingRecovery.id === id) ? pendingRecovery : null
+    let doc: MotionProject
+    let assets: Map<string, Uint8Array>
+    if (held) {
+      // 배너를 띄울 때 붙잡아 둔 것을 쓴다. DB 의 것은 그 사이 덮였을 수 있다.
+      doc = migrateProject(held.doc).doc
+      assets = held.assets
+    } else {
+      const db = await getDb()
+      const snapshot =
+        id !== undefined ? ((await db.get('snapshots', id)) ?? null) : await latestSnapshot(db)
+      if (!snapshot) return false
+      // hasRecovery 의 가드와 짝이다. 빈 스냅샷으로 작업을 덮지 않는다.
+      if (snapshot.layerCount === 0) return false
 
-    const { doc } = migrateProject(snapshot.doc)
-    const assets = new Map<string, Uint8Array>()
-    for (const ref of doc.assets) {
-      const record = await db.get('assets', ref.id)
-      if (record) assets.set(ref.id, record.bytes)
+      doc = migrateProject(snapshot.doc).doc
+      assets = new Map<string, Uint8Array>()
+      for (const ref of doc.assets) {
+        const record = await db.get('assets', ref.id)
+        if (record) assets.set(ref.id, record.bytes)
+      }
     }
-
     await restoreBundle({ doc, assets })
+    // 다 열린 뒤에 놓는다. 여는 도중 실패하면 [다시 시도] 가 같은 것을 다시 집어야 한다.
+    // 꼬리로 이어 여는 경우(TAIL_ID)는 DB 에 같은 키의 스냅샷이 없어 이것이 유일한 출처다.
+    pendingRecovery = null
 
-    // 복구한 비트맵은 방금 DB 에서 온 것이다. 다시 인코딩할 필요가 없다.
     encodedBitmaps.clear()
-    for (const ref of doc.assets) {
-      const bitmap = assetRegistry.get(ref.id)
-      if (bitmap) encodedBitmaps.set(ref.id, bitmap)
+    if (held) {
+      // 붙잡아 둔 것으로 복구했다. DB 의 같은 id 는 그 사이 다른 그림으로 덮였을 수
+      // 있으므로 전부 다시 쓴다.
+      assetsDirty = true
+      docDirty = true
+    } else {
+      // 복구한 비트맵은 방금 DB 에서 온 것이다. 다시 인코딩할 필요가 없다.
+      for (const ref of doc.assets) {
+        const bitmap = assetRegistry.get(ref.id)
+        if (bitmap) encodedBitmaps.set(ref.id, bitmap)
+      }
     }
 
-    setCleanFlag(false)
     return true
   } catch (err) {
     report('작업을 복구하지 못했습니다.', err)
@@ -430,9 +552,9 @@ export async function restoreRecovery(id?: number): Promise<boolean> {
   }
 }
 
-/** 복구를 거절한다. 스냅샷은 지우지 않는다. 실수로 눌렀을 때 되돌릴 여지를 남긴다. */
-export async function dismissRecovery(): Promise<void> {
-  setCleanFlag(true)
+/** 이어 열지 않기로 했다. 붙잡아 둔 문서와 픽셀을 놓는다. 스냅샷은 지우지 않는다. */
+export function dismissRecovery(): void {
+  pendingRecovery = null
 }
 
 /** 자동저장 데이터를 통째로 지운다. '새 프로젝트' 같은 동작에서 쓴다. */
@@ -444,7 +566,7 @@ export async function clearAutosave(): Promise<void> {
     encodedBitmaps.clear()
     // 이게 없으면 스토어를 비운 뒤에도 멤버십이 같다고 판정해 픽셀이 다시 안 써진다.
     savedAssetIds.clear()
-    setCleanFlag(true)
+    clearTail()
   } catch {
     // 지우기 실패는 사용자가 할 수 있는 일이 없다. 알리지 않는다.
   }
