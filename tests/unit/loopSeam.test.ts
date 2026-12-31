@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 
 import { checkLoopSeam, nearestHoldDivisor, snapDurationToHold } from '@/core/loopSeam.ts'
 import { createEmptyProject, createImageLayer, resetIdCounter } from '@/core/factory.ts'
-import type { AssetRef, Layer, Modifier, MotionProject, Track } from '@/core/types.ts'
+import { FRAMES_MAX, type AssetRef, type Layer, type Modifier, type MotionProject, type Track } from '@/core/types.ts'
 
 function setup(): { doc: MotionProject; layer: Layer } {
   resetIdCounter()
@@ -234,8 +234,10 @@ describe('수정 제안', () => {
   })
 
   it('상한을 넘으면 아래쪽 배수로 내린다', () => {
-    // FRAMES_MAX = 120. 118 을 9 로 맞추면 위쪽 배수 126 이 상한을 넘는다.
-    expect(snapDurationToHold(118, 9)).toBe(117)
+    // 상한 바로 아래에서 7 로 맞추면 위쪽 배수가 상한을 넘는다. 그때는 아래쪽 배수다.
+    const below = Math.floor(FRAMES_MAX / 7) * 7
+    expect(FRAMES_MAX % 7).not.toBe(0)
+    expect(snapDurationToHold(FRAMES_MAX - 1, 7)).toBe(below)
   })
 
   it('nearestHoldDivisor 는 길이를 유지하는 대안을 준다', () => {

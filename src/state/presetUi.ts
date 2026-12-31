@@ -63,6 +63,31 @@ interface PresetUiState {
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
+/**
+ * 즐겨찾기와 최근 사용은 브라우저에 남긴다.
+ *
+ * 문서가 아니라 사람의 취향이라 프로젝트 파일에는 넣지 않는다. 남기지 않으면 새로고침할
+ * 때마다 별표가 전부 사라져 즐겨찾기를 쓸 이유가 없다.
+ */
+const SHELF_KEY = 'mm.presetShelf.v1'
+
+function readShelf(): { favorites: string[]; recent: string[] } {
+  try {
+    if (typeof window === 'undefined') return { favorites: [], recent: [] }
+    const raw = window.localStorage.getItem(SHELF_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    const list = (v: unknown, max: number): string[] =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : []
+    const record = (parsed ?? {}) as { favorites?: unknown; recent?: unknown }
+    return { favorites: list(record.favorites, 200), recent: list(record.recent, MAX_RECENT) }
+  } catch {
+    // 저장소를 못 쓰는 환경(사생활 보호 모드 등)에서는 세션 동안만 기억한다.
+    return { favorites: [], recent: [] }
+  }
+}
+
+const shelf = readShelf()
+
 export const usePresetUiStore = create<PresetUiState>()((set) => ({
   query: '',
   category: 'all',
@@ -70,8 +95,8 @@ export const usePresetUiStore = create<PresetUiState>()((set) => ({
   speed: SPEED_DEFAULT,
   hoveredId: null,
   appliedId: null,
-  favorites: [],
-  recent: [],
+  favorites: shelf.favorites,
+  recent: shelf.recent,
   compareIds: [],
 
   setQuery: (query) => set({ query }),
@@ -111,3 +136,16 @@ export const usePresetUiStore = create<PresetUiState>()((set) => ({
 
   clearCompare: () => set({ compareIds: [] }),
 }))
+
+usePresetUiStore.subscribe((state, previous) => {
+  if (state.favorites === previous.favorites && state.recent === previous.recent) return
+  try {
+    if (typeof window === 'undefined') return
+    window.localStorage.setItem(
+      SHELF_KEY,
+      JSON.stringify({ favorites: state.favorites, recent: state.recent }),
+    )
+  } catch {
+    // 못 적어도 화면은 그대로 동작한다.
+  }
+})

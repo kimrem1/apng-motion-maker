@@ -89,8 +89,8 @@
 
   /* 레이아웃 */
   --toolbar-h: 48px;
-  --status-h: 26px;
-  --panel-left-w: 260px;
+  /* 만들기 레일(56px) + 갤러리(260px). 갤러리를 접으면 레일만 남는다. */
+  --panel-left-w: 316px;
   --panel-right-w: 300px;
 }
 

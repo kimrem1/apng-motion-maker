@@ -42,6 +42,8 @@ import {
   type Layer,
   type LayerTint,
   type LoopMode,
+  type MediaSpec,
+  type RepeatSpec,
   type MotionLoopMode,
   type MotionProject,
   type RevealSpec,
@@ -56,7 +58,9 @@ import {
   TRACK_DEFAULTS,
   createEmptyProject,
   createFolderLayer,
+  createAudioLayer,
   createImageLayer,
+  createVideoLayer,
   createParticleLayer,
   createShapeLayer,
   createTextLayer,
@@ -70,6 +74,15 @@ import { createCharAnimSpec, normalizeCharAnimSpec } from '@/core/charAnim.ts'
 import { createRevealSpec, normalizeRevealSpec } from '@/core/reveal.ts'
 import { layerLocalFrames, unitScale } from '@/core/evaluate.ts'
 import { cutRanges } from '@/core/cuts.ts'
+import { hasOwnClock } from '@/core/clock.ts'
+import { DEFAULT_REPEAT_SPEC, canRepeat, normalizeRepeatSpec } from '@/core/repeat.ts'
+import {
+  hasMediaLayers,
+  isMediaLayer,
+  mediaNaturalFrames,
+  mediaRate,
+  normalizeMediaSpec,
+} from '@/core/media.ts'
 import { evalTrack, insertKeyframe } from '@/easing/curve.ts'
 import { EASING_PRESET_BY_ID } from '@/easing/presets.ts'
 import {
@@ -92,6 +105,7 @@ import {
 } from '@/motions/transfer.ts'
 import { probeAlpha } from '@/imageprep/alphaProbe.ts'
 import { assetRegistry } from './assets.ts'
+import { mediaStore } from './mediaStore.ts'
 
 enablePatches()
 
@@ -139,6 +153,23 @@ export interface AddImageInput {
   name: string
   bitmap: ImageBitmap
   hasAlpha: boolean
+}
+
+/** 영상 / 소리 한 개의 재료. 재는 일은 media/importMedia.ts 가 한다. */
+export interface AddMediaInput {
+  name: string
+  kind: 'video' | 'audio'
+  /** 원본 파일. 다시 인코딩하지 않고 그대로 보관한다. */
+  blob: Blob
+  mime: string
+  /** 영상의 표시 크기. 소리는 0 이다. */
+  width: number
+  height: number
+  durationSec: number
+  hasAudio?: boolean
+  sourceFps?: number
+  /** 놓을 프레임. 생략하면 문서 시작이다. */
+  atFrame?: number
 }
 
 /**
@@ -200,6 +231,27 @@ interface DocumentState {
   clearHistory(): void
 
   addImage(input: AddImageInput): { assetId: string; layerId: string }
+  /**
+   * 영상이나 소리를 넣는다.
+   *
+   * 빈 문서에 넣으면 그 소스가 문서를 정한다. 캔버스는 영상 크기, 속도는 영상의
+   * fps, 길이는 소스 길이가 된다. 이미 무언가 있는 문서에서는 캔버스와 속도를
+   * 건드리지 않고, 소스가 문서 끝을 넘을 때만 길이를 늘인다. 줄이지는 않는다.
+   *
+   * 길이는 못박는다. 영상이 든 문서에서 모션 프리셋 하나가 전체 길이를 바꾸면
+   * 다른 클립이 전부 어긋난다.
+   */
+  addMedia(input: AddMediaInput): { assetId: string; layerId: string }
+  /** 영상 / 소리 레이어의 재생 설정을 바꾼다. 값 규칙은 core/media.ts 다. */
+  setMediaSpec(layerId: string, patch: Partial<MediaSpec>, coalesceKey?: string): void
+  /**
+   * 레이어를 이 프레임에서 둘로 자른다. 영상 편집의 자르기다.
+   *
+   * 앞 토막은 원래 레이어이고 뒤 토막이 새 레이어다. 둘은 같은 시계를 가지므로
+   * 자른 자리에서 모션과 영상이 그대로 이어진다 (core/clock.ts). 그 프레임이 구간
+   * 안쪽에 있는 레이어만 자른다. 폴더는 자르지 않는다.
+   */
+  splitLayersAt(layerIds: readonly string[], frame: number): { layerIds: string[] }
 
   /**
    * 레이어는 그대로 두고 **그림만** 갈아끼운다. 템플릿의 실체다.
@@ -326,6 +378,17 @@ interface DocumentState {
    * 끄면 필드를 지운다. 거짓을 남겨 두면 저장 JSON 이 왕복에서 달라진다.
    */
   setLayerClip(layerIds: string[], on: boolean): void
+  /** 자르기를 뒤집는다. 밑판 바깥에서만 보인다. 자르기가 꺼진 레이어에는 아무 일도 하지 않는다. */
+  setLayerClipInvert(layerIds: string[], on: boolean): void
+  /** 자르는 틀로만 쓴다. 켜면 이 레이어 자신은 그려지지 않는다. */
+  setLayerMatteOnly(layerIds: string[], on: boolean): void
+  /**
+   * 반복 배치를 바꾼다. null 이면 끈다.
+   *
+   * patch 는 지금 값 위에 얹는다. 꺼져 있던 레이어면 기본값 위에 얹는다.
+   * 폴더와 파티클과 소리에는 걸리지 않는다 (core/repeat.ts canRepeat).
+   */
+  setLayerRepeat(layerId: string, patch: Partial<RepeatSpec> | null, coalesceKey?: string): void
 
   /**
    * 이미지 다듬기(배경 제거 / 크롭) 결과를 문서에 반영한다.
@@ -596,9 +659,27 @@ interface DocumentState {
    * 구간 전체가 반투명해져서 "왜 흐릿하지" 가 된다. clearFades 를 켜면 아예 지운다.
    */
   setLayerRanges(
-    entries: readonly { layerId: string; inFrame: number; outFrame: number }[],
+    entries: readonly {
+      layerId: string
+      inFrame: number
+      outFrame: number
+      /**
+       * 시계를 이만큼 민다 (core/clock.ts). 막대를 통째로 옮길 때 넘긴다.
+       * 끝만 다듬을 때는 넘기지 않는다. 그래야 내용이 제자리에 남는다.
+       */
+      shift?: number
+    }[],
     label: string,
-    options?: { coalesceKey?: string; clearFades?: boolean },
+    options?: {
+      coalesceKey?: string
+      clearFades?: boolean
+      /**
+       * 끌기를 시작할 때의 문서 길이. 주면 문서 길이를 매번 다시 정한다
+       * (이 값과 가장 늦게 끝나는 클립 중 큰 쪽). 끝 너머로 끌었다가 되돌아오면
+       * 문서도 원래 길이로 돌아온다. 주지 않으면 늘어나기만 한다.
+       */
+      baseDuration?: number
+    },
   ): void
   setLoopMode(mode: LoopMode): void
   setLoopCount(count: number): void
@@ -623,6 +704,71 @@ function snapFps(fps: number): number {
     if (d < gap) { gap = d; best = choice }
   }
   return best
+}
+
+/**
+ * 한 바퀴 길이를 적어 두지 않은 레이어에 지금 문서 길이를 적는다.
+ *
+ * 문서 길이를 바꾸기 **직전에** 부른다. 그 뒤로 이 레이어들의 모션 반복과
+ * 모디파이어 주기는 문서 길이가 아니라 여기 적힌 길이를 기준으로 돈다.
+ */
+function stampTimeSpans(d: MotionProject, durationFrames: number): void {
+  const span = Math.max(1, Math.round(durationFrames))
+  for (const layer of d.layers) {
+    if (typeof layer.timeSpan !== 'number') layer.timeSpan = span
+  }
+}
+
+/**
+ * 영상이나 소리가 든 문서의 fps 를 바꿀 때 구간을 다시 잰다.
+ *
+ * 구간과 시계는 프레임으로 적혀 있다. 그대로 두고 fps 만 바꾸면 4초짜리 영상이
+ * 2초 만에 잘리고 소리와 그림의 자리가 서로 어긋난다. 초 단위의 자리가 그대로이도록
+ * 문서 길이와 모든 레이어의 구간, 그리고 영상과 소리의 시계를 같은 비율로 옮긴다.
+ *
+ * 키프레임은 옮기지 않는다. 이 앱에서 fps 는 모션의 빠르기를 바꾸는 손잡이이기도 해서
+ * (스티커 문서와 같은 규칙) 모션은 프레임 수를 지킨다. 그러려고 먼저 한 바퀴 길이를
+ * 도장 찍어 둔다 (stampTimeSpans).
+ */
+function rescaleMediaTimeForFps(d: MotionProject, fromFps: number, toFps: number): void {
+  if (!(fromFps > 0) || !(toFps > 0) || fromFps === toFps) return
+  const k = toFps / fromFps
+  const at = (f: number): number => Math.round(f * k)
+  const oldTotal = d.timeline.durationFrames
+  stampTimeSpans(d, oldTotal)
+  const total = clamp(Math.max(1, at(oldTotal)), 2, FRAMES_MAX)
+  d.timeline.durationFrames = total
+
+  for (const layer of d.layers) {
+    // 끝은 포함 구간이다. "다음 프레임의 자리" 를 옮긴 뒤 하나를 뺀다.
+    if (typeof layer.inFrame === 'number') layer.inFrame = Math.min(total - 1, at(layer.inFrame))
+    if (typeof layer.outFrame === 'number') {
+      layer.outFrame = clamp(at(layer.outFrame + 1) - 1, layer.inFrame ?? 0, total - 1)
+    }
+    if (typeof layer.inFade === 'number') layer.inFade = Math.max(0, at(layer.inFade))
+    if (typeof layer.outFade === 'number') layer.outFade = Math.max(0, at(layer.outFade))
+    // 시계의 시작점은 구간과 함께 간다. 자막이나 그림도 영상 문서에서는 막대를 옮길 때
+    // 시계가 생기므로, 영상만 옮기면 등장 모션이 구간 밖에서 끝나 버린다.
+    if (typeof layer.timeOffset === 'number') layer.timeOffset = at(layer.timeOffset)
+    if (!isMediaLayer(layer)) continue
+    // 한 바퀴 길이는 영상과 소리만 옮긴다. 모션은 프레임 수를 지킨다.
+    if (typeof layer.timeSpan === 'number') layer.timeSpan = Math.max(1, at(layer.timeSpan))
+    // 시작과 끝을 따로 반올림하면 구간이 원본 끝을 한두 프레임 넘을 수 있다. 넘은 만큼은
+    // 그릴 것이 없는 빈 프레임이므로 원본 끝에서 자른다. 반복 재생에는 끝이 없다.
+    const source = d.assets.find((a) => a.id === layer.assetId)
+    if (
+      typeof layer.outFrame === 'number' &&
+      layer.media?.loop !== true &&
+      source &&
+      (source.durationSec ?? 0) > 0
+    ) {
+      const natural = mediaNaturalFrames(source.durationSec ?? 0, toFps, mediaRate(layer))
+      const sourceEnd = (layer.timeOffset ?? 0) + natural - 1
+      layer.outFrame = Math.max(layer.inFrame ?? 0, Math.min(layer.outFrame, sourceEnd))
+    }
+    if (layer.media?.fadeIn) layer.media.fadeIn = Math.max(0, at(layer.media.fadeIn))
+    if (layer.media?.fadeOut) layer.media.fadeOut = Math.max(0, at(layer.media.fadeOut))
+  }
 }
 
 function findLayer(doc: MotionProject, layerId: string): Layer | undefined {
@@ -756,6 +902,22 @@ function resyncAssetRefs(doc: MotionProject): MotionProject {
  */
 function markPresetDirty(doc: MotionProject): void {
   if (doc.presetRef && !doc.presetRef.dirty) doc.presetRef.dirty = true
+}
+
+/**
+ * 프리셋이 심은 효과를 손으로 고쳤으면 그것도 "프리셋에서 벗어난" 것이다.
+ *
+ * 표시하지 않으면 세기 슬라이더를 스치는 순간 재적용이 그 효과를 통째로 갈아끼운다.
+ * 꺼 둔 효과가 다시 켜지고 고친 값이 처음으로 돌아간다. 사용자가 직접 쌓은 효과는
+ * 재적용이 건드리지 않으므로 표시하지 않는다.
+ */
+function markPresetDirtyForEffect(doc: MotionProject, layerId: string, effectId: string): void {
+  const ref = doc.presetRef
+  if (!ref || ref.dirty) return
+  if (ref.layerId !== undefined && ref.layerId !== layerId) return
+  const layer = doc.layers.find((l) => l.id === layerId)
+  const owned = layer?.presetOwnership?.effectIds ?? ref.effectIds ?? []
+  if (owned.includes(effectId)) ref.dirty = true
 }
 
 /**
@@ -1095,6 +1257,176 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       })
 
       return { assetId, layerId }
+    },
+
+    addMedia(input) {
+      const assetId = nextId('a')
+      mediaStore.set(assetId, input.blob)
+
+      const isVideo = input.kind === 'video'
+      const ref: AssetRef = {
+        id: assetId,
+        name: input.name,
+        storeKey: `idb:asset:${assetId}`,
+        naturalW: isVideo ? Math.max(1, Math.round(input.width)) : 1,
+        naturalH: isVideo ? Math.max(1, Math.round(input.height)) : 1,
+        hasAlpha: false,
+        kind: input.kind,
+        mime: input.mime,
+        durationSec: Math.max(0, input.durationSec),
+        ...(input.hasAudio === true ? { hasAudio: true } : {}),
+        ...(typeof input.sourceFps === 'number' && input.sourceFps > 0
+          ? { sourceFps: input.sourceFps }
+          : {}),
+      }
+
+      let layerId = ''
+      mutateDoc(isVideo ? '영상 추가' : '소리 추가', (d) => {
+        const empty = d.layers.length === 0
+        // 캔버스는 처음 들어온 그림이나 영상이 정한다 (addImage 와 같은 규칙).
+        const firstPicture = !d.layers.some((l) => l.type === 'image' || l.type === 'video')
+
+        if (isVideo && firstPicture) {
+          d.canvas.w = clamp(ref.naturalW, CANVAS_MIN, CANVAS_MAX)
+          d.canvas.h = clamp(ref.naturalH, CANVAS_MIN, CANVAS_MAX)
+        }
+        if (isVideo && empty && ref.sourceFps !== undefined) d.timeline.fps = snapFps(ref.sourceFps)
+
+        const fps = d.timeline.fps > 0 ? d.timeline.fps : 25
+        const frames = Math.min(FRAMES_MAX, mediaNaturalFrames(ref.durationSec ?? 0, fps))
+        const at = empty
+          ? 0
+          : clamp(Math.round(input.atFrame ?? 0), 0, Math.max(0, FRAMES_MAX - frames))
+
+        const before = d.timeline.durationFrames
+        const need = Math.min(FRAMES_MAX, at + frames)
+        if (empty) {
+          d.timeline.durationFrames = Math.max(2, frames)
+        } else if (need > before) {
+          // 길이가 바뀌기 전에 이미 있던 레이어의 박자를 적어 둔다 (Layer.timeSpan).
+          stampTimeSpans(d, before)
+          d.timeline.durationFrames = need
+        }
+        d.timeline.durationPinned = true
+
+        d.assets.push(ref)
+        const layer = isVideo
+          ? createVideoLayer(ref, d.layers.length, at, frames)
+          : createAudioLayer(ref, d.layers.length, at, frames)
+        layerId = layer.id
+        d.layers.push(layer)
+      })
+
+      return { assetId, layerId }
+    },
+
+    setMediaSpec(layerId, patch, coalesceKey) {
+      mutateDoc(
+        '재생 설정 변경',
+        (d) => {
+          const layer = findLayer(d, layerId)
+          if (!layer || !isMediaLayer(layer)) return
+          const before = mediaRate(layer)
+          const next = normalizeMediaSpec({ ...(layer.media ?? { volume: 1 }), ...patch })
+          const after = typeof next.rate === 'number' ? next.rate : 1
+
+          /*
+           * 속도를 바꾸면 같은 내용이 차지하는 프레임 수가 달라진다.
+           *
+           * 구간의 시작은 그대로 두고, 그 시작에서 보이던 소스 시각과 구간이 담던
+           * 소스 길이를 지킨다. 그대로 두면 2배속으로 올렸을 때 막대 길이는 같은데
+           * 뒤쪽 절반이 소스 밖이라 빈 화면이 된다.
+           */
+          if (Math.abs(after - before) > 1e-6) {
+            const last = Math.max(0, d.timeline.durationFrames - 1)
+            const start = typeof layer.inFrame === 'number' ? layer.inFrame : 0
+            const end = typeof layer.outFrame === 'number' ? layer.outFrame : last
+            const ratio = before / after
+            const offset = layer.timeOffset ?? 0
+            const nextOffset = Math.round(start - (start - offset) * ratio)
+            if (nextOffset !== 0) layer.timeOffset = nextOffset
+            else delete layer.timeOffset
+            const span = Math.max(1, Math.round((end - start + 1) * ratio))
+            let nextEnd = clamp(start + span - 1, start, FRAMES_MAX - 1)
+            /*
+             * 반올림으로 구간이 원본 끝을 넘지 않게 한다. 91프레임 클립을 2배로 올렸다
+             * 되돌리면 46 * 2 = 92프레임이 되어 끝에 빈 프레임이 하나 붙는다. 반복 재생은
+             * 원본 끝이 없으므로 그대로 둔다.
+             */
+            const source = d.assets.find((a) => a.id === layer.assetId)
+            if (next.loop !== true && source && (source.durationSec ?? 0) > 0) {
+              const natural = mediaNaturalFrames(source.durationSec ?? 0, d.timeline.fps, after)
+              nextEnd = Math.min(nextEnd, Math.max(start, nextOffset + natural - 1))
+            }
+            /*
+             * 느리게 하면 클립이 길어진다. 문서 끝에서 자르지 않고 문서를 늘인다
+             * (끝 너머로 끌 때와 같은 규칙). 잘라 버리면 속도를 되돌렸을 때 뒤쪽이
+             * 다듬어진 채로 남는다.
+             */
+            if (nextEnd > last) {
+              stampTimeSpans(d, d.timeline.durationFrames)
+              d.timeline.durationFrames = nextEnd + 1
+            }
+            layer.inFrame = start
+            layer.outFrame = nextEnd
+            if (typeof layer.timeSpan === 'number') {
+              layer.timeSpan = Math.max(1, Math.round(layer.timeSpan * ratio))
+            }
+          }
+          layer.media = next
+        },
+        coalesceKey,
+      )
+    },
+
+    splitLayersAt(layerIds, frame) {
+      const created: string[] = []
+      const at = Math.round(frame)
+      const ids = new Set(layerIds)
+      mutateDoc('자르기', (d) => {
+        const last = Math.max(0, d.timeline.durationFrames - 1)
+        // 뒤에서부터 돈다. 복사본을 바로 뒤에 끼워도 앞쪽 색인이 밀리지 않는다.
+        for (let i = d.layers.length - 1; i >= 0; i -= 1) {
+          const src = d.layers[i]
+          if (!src || !ids.has(src.id) || src.type === 'group') continue
+          const start = typeof src.inFrame === 'number' ? src.inFrame : 0
+          const end = typeof src.outFrame === 'number' ? Math.min(src.outFrame, last) : last
+          // 자를 자리가 구간 안쪽이어야 한다. 양쪽에 한 프레임씩은 남는다.
+          if (at <= start || at > end) continue
+
+          const copy = structuredClone(snapshotOf(src)) as Layer
+          copy.id = nextId('l')
+          for (const t of copy.tracks) t.id = nextId('t')
+          for (const m of copy.modifiers) m.id = nextId('m')
+          const fxMap = new Map<string, string>()
+          for (const e of copy.effects) {
+            const id = nextId('e')
+            fxMap.set(e.id, id)
+            e.id = id
+          }
+          if (copy.presetOwnership?.effectIds) {
+            copy.presetOwnership.effectIds = copy.presetOwnership.effectIds.map(
+              (id) => fxMap.get(id) ?? id,
+            )
+          }
+
+          src.inFrame = start
+          src.outFrame = at - 1
+          copy.inFrame = at
+          copy.outFrame = end
+          // 자른 자리에는 페이드가 없어야 한다. 남으면 이어 붙인 자리가 깜빡인다.
+          delete src.outFade
+          delete copy.inFade
+          if (src.media) {
+            src.media = normalizeMediaSpec({ ...src.media, fadeOut: 0 })
+            copy.media = normalizeMediaSpec({ ...copy.media, fadeIn: 0 })
+          }
+          d.layers.splice(i + 1, 0, copy)
+          created.push(copy.id)
+        }
+        if (created.length > 0) normalizeFolderOrder(d)
+      })
+      return { layerIds: created }
     },
 
     replaceLayerImage(layerId, { name, bitmap, hasAlpha }) {
@@ -1733,9 +2065,53 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
           const layer = findLayer(d, id)
           if (!layer) continue
           if (on) layer.clipToBelow = true
-          else delete layer.clipToBelow
+          else {
+            delete layer.clipToBelow
+            // 뒤집기는 자르기에 딸린 값이다. 같이 지운다.
+            delete layer.clipInvert
+          }
         }
       })
+    },
+
+    setLayerClipInvert(layerIds, on) {
+      mutateDoc('자르기 뒤집기', (d) => {
+        for (const id of layerIds) {
+          const layer = findLayer(d, id)
+          if (!layer || layer.clipToBelow !== true) continue
+          if (on) layer.clipInvert = true
+          else delete layer.clipInvert
+        }
+      })
+    },
+
+    setLayerMatteOnly(layerIds, on) {
+      mutateDoc('틀로만 쓰기', (d) => {
+        for (const id of layerIds) {
+          const layer = findLayer(d, id)
+          if (!layer) continue
+          if (on) layer.matteOnly = true
+          else delete layer.matteOnly
+        }
+      })
+    },
+
+    setLayerRepeat(layerId, patch, coalesceKey) {
+      mutateDoc(
+        '반복 배치 변경',
+        (d) => {
+          const layer = findLayer(d, layerId)
+          if (!layer || !canRepeat(layer)) return
+          if (patch === null) {
+            delete layer.repeat
+            return
+          }
+          const next = normalizeRepeatSpec({ ...(layer.repeat ?? DEFAULT_REPEAT_SPEC), ...patch })
+          if (next) layer.repeat = next
+          else delete layer.repeat
+        },
+        coalesceKey,
+      )
     },
 
     setLayerParent(layerId, parentId) {
@@ -1898,14 +2274,18 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         const layer = findLayer(d, layerId)
         if (!layer) return
         const i = layer.effects.findIndex((e) => e.id === effectId)
-        if (i >= 0) layer.effects.splice(i, 1)
+        if (i < 0) return
+        markPresetDirtyForEffect(d, layerId, effectId)
+        layer.effects.splice(i, 1)
       })
     },
 
     setEffectEnabled(layerId, effectId, enabled) {
       mutateDoc(enabled ? '이펙트 켜기' : '이펙트 끄기', (d) => {
         const fx = findEffect(d, layerId, effectId)
-        if (fx) fx.enabled = enabled
+        if (!fx || fx.enabled === enabled) return
+        fx.enabled = enabled
+        markPresetDirtyForEffect(d, layerId, effectId)
       })
     },
 
@@ -1913,21 +2293,27 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       if (!Number.isFinite(value)) return
       mutateDoc('이펙트 값 변경', (d) => {
         const fx = findEffect(d, layerId, effectId)
-        if (fx) fx.params[key] = value
+        if (!fx) return
+        fx.params[key] = value
+        markPresetDirtyForEffect(d, layerId, effectId)
       }, `fx:${layerId}:${effectId}:${key}`)
     },
 
     setEffectSeed(layerId, effectId, seed) {
       mutateDoc('이펙트 패턴 바꾸기', (d) => {
         const fx = findEffect(d, layerId, effectId)
-        if (fx) fx.seed = Math.max(1, Math.floor(seed))
+        if (!fx) return
+        fx.seed = Math.max(1, Math.floor(seed))
+        markPresetDirtyForEffect(d, layerId, effectId)
       })
     },
 
     setEffectHold(layerId, effectId, holdFrames) {
       mutateDoc('이펙트 홀드 변경', (d) => {
         const fx = findEffect(d, layerId, effectId)
-        if (fx) fx.holdFrames = clamp(Math.round(holdFrames), 1, 12)
+        if (!fx) return
+        fx.holdFrames = clamp(Math.round(holdFrames), 1, 12)
+        markPresetDirtyForEffect(d, layerId, effectId)
       }, `fxhold:${layerId}:${effectId}`)
     },
 
@@ -2489,6 +2875,13 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
     setFps(fps) {
       mutateDoc('속도 변경', (d) => {
         const next = snapFps(fps)
+        // 영상이나 소리가 있으면 초 단위의 자리를 지킨다. 없으면 예전과 같다.
+        if (hasMediaLayers(d)) {
+          // 다시 잰 길이가 상한을 넘으면 뒤쪽이 잘려 나간다. 그럴 바에는 바꾸지 않는다.
+          const scaled = Math.round((d.timeline.durationFrames * next) / Math.max(1, d.timeline.fps))
+          if (scaled > FRAMES_MAX) return
+          rescaleMediaTimeForFps(d, d.timeline.fps, next)
+        }
         d.timeline.fps = next
         // 사용자가 직접 고른 fps 가 곧 새 천장이다. 갱신하지 않으면 속도를 되돌릴 때
         // 옛 천장으로 돌아가 방금 고른 값이 조용히 뒤집힌다.
@@ -2498,7 +2891,16 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
 
     setDurationFrames(frames, options) {
       mutateDoc('길이 변경', (d) => {
-        d.timeline.durationFrames = clamp(Math.round(frames), 2, FRAMES_MAX)
+        const next = clamp(Math.round(frames), 2, FRAMES_MAX)
+        /*
+         * 영상이나 소리가 든 문서는 길이를 바꿔도 이미 넣어 둔 모션의 박자를 지킨다.
+         * 스티커 문서는 반대다. 한 바퀴가 문서 길이와 같아야 이음새가 맞으므로
+         * 길이를 따라 늘고 준다 (Layer.timeSpan).
+         */
+        if (next !== d.timeline.durationFrames && hasMediaLayers(d)) {
+          stampTimeSpans(d, d.timeline.durationFrames)
+        }
+        d.timeline.durationFrames = next
         /*
          * 기본은 못박기다. 사용자가 길이를 직접 넣었다는 사실 자체가 "이 길이를
          * 지켜 달라" 는 선언이고, 그때부터 속도 노브는 길이 대신 그 안의 반복
@@ -2619,13 +3021,38 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       mutateDoc(
         label,
         (d) => {
+          const followClock = hasMediaLayers(d)
+          /*
+           * 영상 편집에서는 클립을 끝 너머로 끌면 문서가 따라 길어진다. 끝에서 멈추면
+           * 뒤에 이어 붙일 자리를 만들려고 매번 문서 설정을 열어야 한다.
+           * 스티커 문서는 길이가 곧 한 바퀴라 구간이 길이를 바꾸지 않는다.
+           */
+          const limit = followClock ? FRAMES_MAX - 1 : last
+          let reach = last
           for (const layer of d.layers) {
             const entry = byId.get(layer.id)
             if (!entry) continue
-            const start = clamp(Math.round(entry.inFrame), 0, last)
-            const end = clamp(Math.round(entry.outFrame), start, last)
+            const start = clamp(Math.round(entry.inFrame), 0, limit)
+            const end = clamp(Math.round(entry.outFrame), start, limit)
             layer.inFrame = start
             layer.outFrame = end
+            if (end > reach) reach = end
+            /*
+             * 막대를 통째로 옮긴 것이면 시계도 같이 간다. 0 은 키를 남기지 않는다.
+             *
+             * 영상이나 소리가 든 문서(영상 편집)와, 이미 자기 시계를 가진 레이어에서만
+             * 그렇게 한다. 스티커 문서에서 구간은 "언제 보이는가" 일 뿐이고 모션은
+             * 문서 전체를 한 바퀴로 돈다. 거기서 시계를 밀면 반복 이음새가 깨진다.
+             */
+            if (
+              typeof entry.shift === 'number' &&
+              Math.round(entry.shift) !== 0 &&
+              (followClock || hasOwnClock(layer) || isMediaLayer(layer))
+            ) {
+              const offset = (layer.timeOffset ?? 0) + Math.round(entry.shift)
+              if (offset !== 0) layer.timeOffset = offset
+              else delete layer.timeOffset
+            }
 
             // 페이드가 구간을 넘으면 구간 전체가 반투명해진다. 안으로 접는다.
             // 0 이면 키를 남기지 않는다. 아무 일도 하지 않는 값이 저장 파일에
@@ -2642,6 +3069,21 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
             const nextOut = fold(layer.outFade)
             if (nextOut > 0) layer.outFade = nextOut
             else delete layer.outFade
+          }
+          let want = reach + 1
+          const base = options?.baseDuration
+          if (followClock && typeof base === 'number' && base >= 2) {
+            // 끌기 한 번 안에서는 가장 멀리 갔던 자리가 아니라 지금 자리로 길이를 정한다.
+            let latest = 0
+            for (const layer of d.layers) {
+              if (typeof layer.outFrame === 'number' && layer.outFrame > latest) latest = layer.outFrame
+            }
+            want = Math.max(Math.round(base), latest + 1)
+          }
+          if (want !== d.timeline.durationFrames && (want > last + 1 || base !== undefined)) {
+            // 길이를 바꾸기 전에 한 바퀴 길이를 적어 둔다. 이미 넣은 모션의 박자를 지킨다.
+            stampTimeSpans(d, d.timeline.durationFrames)
+            d.timeline.durationFrames = clamp(want, 2, FRAMES_MAX)
           }
         },
         options?.coalesceKey,

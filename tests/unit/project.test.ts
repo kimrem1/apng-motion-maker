@@ -22,6 +22,7 @@ import {
 import {
   CANVAS_MAX,
   CANVAS_MIN,
+  FRAMES_MAX,
   RENDER_REVISION,
   SCHEMA_ID,
   type AssetRef,
@@ -336,7 +337,7 @@ describe('migrateProject', () => {
     expect(result.doc.canvas.h).toBe(CANVAS_MIN)
     expect(result.doc.canvas.background.type).toBe('alpha')
     expect(result.doc.timeline.fps).toBe(25)
-    expect(result.doc.timeline.durationFrames).toBe(120)
+    expect(result.doc.timeline.durationFrames).toBe(FRAMES_MAX)
     expect(result.doc.timeline.loop.mode).toBe('loop')
     expect(result.doc.timeline.loop.count).toBe(0)
     expect(result.warnings.length).toBeGreaterThan(0)

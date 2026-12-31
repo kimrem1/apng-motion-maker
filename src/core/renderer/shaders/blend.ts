@@ -18,7 +18,7 @@ precision highp float;
 
 uniform sampler2D u_backdrop;   // 지금까지 합성된 결과 (premultiplied)
 uniform sampler2D u_source;     // 이번 레이어 (premultiplied)
-uniform int u_mode;             // 0 normal, 1 multiply, 2 screen, 3 overlay, 4 lighten, 5 darken
+uniform int u_mode;             // 0 normal, 1 multiply, 2 screen, 3 overlay, 4 lighten, 5 darken, 6 add, 7 difference
 
 in vec2 v_uv;
 out vec4 fragColor;
@@ -38,6 +38,8 @@ vec3 blendFn(int mode, vec3 s, vec3 b) {
     hardLight1(b.r, s.r), hardLight1(b.g, s.g), hardLight1(b.b, s.b));
   if (mode == 4) return max(s, b);                   // lighten
   if (mode == 5) return min(s, b);                   // darken
+  if (mode == 6) return min(s + b, vec3(1.0));       // add (linear dodge)
+  if (mode == 7) return abs(s - b);                  // difference
   return s;                                          // normal
 }
 
@@ -67,4 +69,6 @@ export const BLEND_MODE_CODE: Record<string, number> = {
   overlay: 3,
   lighten: 4,
   darken: 5,
+  add: 6,
+  difference: 7,
 }

@@ -212,7 +212,13 @@ function crossPreset(id: string, label: string, hint: string, direction: string)
       const span = resolveSpan(ctx, 1600)
       const end = lastFrame(span, 'once')
       const dir = directionVector(direction)
-      const travel = clamp(num(ctx.params, 'travel', 120) * gainOf(ctx.strength), 20, 320)
+      // 세기는 거리를 늘리기만 한다. 줄이면 화면 안에서 출발해 화면 안에서 끝나고,
+      // 반복할 때마다 순간이동하는 것처럼 보인다. "밖에서 들어와 밖으로" 가 이 모션의 뜻이다.
+      const travel = clamp(
+        num(ctx.params, 'travel', 120) * Math.max(1, gainOf(ctx.strength)),
+        20,
+        320,
+      )
       // 가운데를 지나가게 반씩 나눈다. 한쪽에서만 재면 화면 중앙을 안 지난다.
       const half = travel / 2
 
@@ -288,7 +294,7 @@ const slideDiagonal: MotionPreset = {
 const slideDrift: MotionPreset = {
   id: 'slide.drift',
   label: '관성 드리프트',
-  hint: '멈추지 않고 한쪽으로 계속 흘러간다.',
+  hint: '같은 빠르기로 한쪽으로 흘러갔다가 되돌아온다.',
   category: 'move',
   tags: ['move'],
   loopSafe: 'pingPongOnly',

@@ -33,7 +33,7 @@ import {
 const zoomPulse: MotionPreset = {
   id: 'zoom.pulse',
   label: '두근두근',
-  hint: '숨 쉬듯 커졌다 작아지기를 반복한다.',
+  hint: '고른 박자로 커졌다 작아지기를 반복한다.',
   category: 'attention',
   tags: ['scale'],
   loopSafe: 'seamless',

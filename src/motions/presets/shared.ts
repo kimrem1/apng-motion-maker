@@ -11,7 +11,7 @@
  */
 
 import {
-  FRAMES_MAX,
+  MOTION_FRAMES_MAX,
   SPEED_MAX,
   SPEED_MIN,
   type EffectInstance,
@@ -59,6 +59,13 @@ export function gainOf(strength: number): number {
  *
  * 속도는 진폭이 아니라 시간에만 작용한다.
  */
+/** 한 주기의 천장. 호출부가 따로 넘기지 않으면 모션 한 바퀴의 상한이다. */
+export function spanCeil(ctx: Pick<EmitContext, 'spanMax'>): number {
+  return ctx.spanMax !== undefined && ctx.spanMax >= 2
+    ? Math.round(ctx.spanMax)
+    : MOTION_FRAMES_MAX
+}
+
 export function resolveSpan(ctx: EmitContext, defaultMs: number): number {
   const fps = ctx.fps > 0 ? ctx.fps : 25
   const speed = clamp(ctx.speed > 0 ? ctx.speed : 1, SPEED_MIN, SPEED_MAX)
@@ -68,7 +75,7 @@ export function resolveSpan(ctx: EmitContext, defaultMs: number): number {
       : ctx.durationFrames > 0
         ? ctx.durationFrames / fps
         : defaultMs / 1000
-  return clamp(Math.round((baseSec / speed) * fps), 2, FRAMES_MAX)
+  return clamp(Math.round((baseSec / speed) * fps), 2, spanCeil(ctx))
 }
 
 /**

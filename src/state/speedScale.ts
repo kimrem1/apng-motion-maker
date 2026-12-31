@@ -41,14 +41,16 @@ export function speedFromP(p: number): number {
  * 보이지만, "1배면 길이를 안 건드린다" 처럼 1을 경계로 삼는 규칙에서는 손잡이를
  * 가운데 둬도 규칙이 안 걸린다(도형 세트가 그렇다. shapes/shared.ts timingOf).
  *
- * 한 칸 안쪽이면 정확히 1로 붙인다. speedFromP 자체를 고치지는 않는다. 그쪽은
+ * 가장 가까운 눈금이면 정확히 1로 붙인다. speedFromP 자체를 고치지는 않는다. 그쪽은
  * p 와 speed 를 왕복하는 순수 변환이라 스냅이 들어가면 왕복이 깨진다.
  */
 export function speedFromPSnapped(p: number): number {
   const t = clamp(Number.isFinite(p) ? p : 0, 0, 1)
   // p 로 재고 speed 로 재지 않는다. speed 로 재면 exp/log 왕복 오차가 한 칸 경계에서
   // 걸림쇠를 놓친다.
-  return Math.abs(t - pFromSpeed(1)) <= SPEED_STEP + 1e-9 ? 1 : speedFromP(t)
+  // 문턱은 반 칸이다. 한 칸으로 잡으면 1배 양옆 눈금이 둘 다 걸려, 키보드 왼쪽
+  // 화살표로 1배 아래로 내려갈 수 없다 (0.765 가 다시 1배로 붙는다).
+  return Math.abs(t - pFromSpeed(1)) <= SPEED_STEP / 2 + 1e-9 ? 1 : speedFromP(t)
 }
 
 /** 속도 -> 슬라이더 위치 */

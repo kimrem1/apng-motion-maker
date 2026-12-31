@@ -16,6 +16,7 @@
 
 import {
   FRAMES_MAX,
+  MOTION_FRAMES_MAX,
   GIF_EXACT_FPS,
   SPEED_MAX,
   SPEED_MIN,
@@ -30,11 +31,12 @@ import {
   type Track,
 } from '@/core/types.ts'
 import { cycleOffsets, tileTrack } from '@/core/timeTile.ts'
+import { hasOwnClock, layerClock } from '@/core/clock.ts'
 import { solveLayerContain } from '@/core/overscan.ts'
 import { normalizeRevealSpec } from '@/core/reveal.ts'
 import { normalizeCharAnimSpec } from '@/core/charAnim.ts'
 import { layerIntrinsicSize } from '@/core/shape.ts'
-import type { EmitContext, MotionPreset, PresetEmission } from './types.ts'
+import type { EmitContext, MotionPreset, PresetEmission, PresetNotice } from './types.ts'
 import { MOTION_PRESET_BY_ID, applyPreset, resolveParams } from './registry.ts'
 import {
   mergePresetAnchor,
@@ -89,6 +91,8 @@ export interface PresetApplyResult {
    * 담기 솔버가 개입하면 빠져나가야 할 그림이 가장자리에 붙어 멈춘다.
    */
   allowExit: boolean
+  /** 프리셋이 사용자에게 알리려는 말 (점멸 경고, 그림이 더 필요함 등). */
+  notices?: PresetNotice[]
   /**
    * 세기 최대치 기준 담기 배율. Layer.containScale 로 들어간다.
    * 담기가 필요 없는 모션이면 없다.
@@ -227,6 +231,8 @@ function toEmitContext(args: {
   fps: number
   /** 속도 1 기준 재생 시간(초). */
   baseSec: number
+  /** 한 주기의 천장(프레임). 길이를 못박은 길에서만 넘긴다. */
+  spanMax?: number
 }): EmitContext {
   const { doc, layer } = args
   const ctx = {
@@ -244,6 +250,9 @@ function toEmitContext(args: {
     speed: args.speed,
     params: args.params,
     seed: args.seed,
+    // 그림이 그려지는 레이어의 수. "한 장 더 필요하다" 같은 안내가 이걸 본다.
+    layerCount: doc.layers.filter((l) => l.type !== 'group' && l.type !== 'audio').length,
+    ...(args.spanMax !== undefined ? { spanMax: args.spanMax } : {}),
   }
   // 여분 필드는 무시되고 모자란 필드는 레지스트리 기본값이 채운다.
   return ctx as unknown as EmitContext
@@ -260,6 +269,7 @@ interface ReadEmission {
   charAnim?: CharAnimSpec
   perspective?: number
   anchor?: [number, number]
+  notices?: PresetNotice[]
 }
 
 /** [0,1] 두 개짜리 기준점만 통과시킨다. 범위 밖이면 없는 것으로 본다. */
@@ -293,7 +303,11 @@ function readEmission(emission: PresetEmission): ReadEmission {
       : undefined
   const perspective = readNumber(e, ['perspective'])
   const anchor = readAnchor(e)
+  const notices = Array.isArray(e['notices'])
+    ? (e['notices'] as PresetNotice[]).filter((n) => typeof n?.message === 'string')
+    : []
   return {
+    ...(notices.length > 0 ? { notices } : {}),
     tracks,
     modifiers,
     durationFrames: readNumber(e, ['durationFrames', 'frames']),
@@ -334,7 +348,7 @@ export function baselineSec(doc: MotionProject): number {
 
 /** 기준선의 범위. 상한은 최저 fps 로 프레임 상한을 채웠을 때의 시간이다. */
 const MIN_BASE_SEC = 0.04
-const MAX_BASE_SEC = FRAMES_MAX / 10
+const MAX_BASE_SEC = MOTION_FRAMES_MAX / 10
 
 /**
  * 속도 1 일 때의 fps. 속도 유도 fps 의 천장이다.
@@ -364,11 +378,11 @@ export function fpsForDuration(sec: number, currentFps: number): number {
   // 지금 fps 로 담기면 그대로 둔다. 후보를 GIF 정확값에서만 고르면 24/30 같은
   // 비정확 fps 는 절대 반환되지 않아서, 속도 1 로 프리셋을 적용하기만 해도
   // 사용자가 고른 fps 가 소리 없이 강등된다. 내려야 할 때만 정확 사다리를 탄다.
-  if (Math.round(sec * cap) <= FRAMES_MAX) return cap
+  if (Math.round(sec * cap) <= MOTION_FRAMES_MAX) return cap
   let best = 0
   for (const f of GIF_EXACT_FPS) {
     if (f > cap + 1e-9) continue
-    if (Math.round(sec * f) > FRAMES_MAX) continue
+    if (Math.round(sec * f) > MOTION_FRAMES_MAX) continue
     if (f > best) best = f
   }
   // 어느 값으로도 안 담기면 가장 낮은 fps 를 쓴다. 길이는 상한에서 잘린다.
@@ -417,7 +431,19 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
    * 못박은 문서에서는 속도가 길이 대신 **그 길이 안에서의 빠르기**를 정한다.
    * 도형 세트의 fitFrames 와 같은 철학이다 (shapes/shared.ts timingOf).
    */
-  if (args.doc.timeline.durationPinned === true) {
+  /*
+   * 자기 시계를 가진 레이어(영상 편집의 클립)도 같은 길을 탄다. 클립 하나에 모션을
+   * 걸었다고 문서 전체의 길이와 fps 가 바뀌면 다른 클립이 전부 어긋난다.
+   */
+  /*
+   * 컷이 여러 개인 문서도 같다. 길이는 컷 길이의 합이고 길이 입력칸도 잠겨 있다.
+   * 프리셋이 길이를 덮으면 뒤쪽 컷에 닿을 수 없게 되고 되돌릴 손잡이도 없다.
+   */
+  if (
+    args.doc.timeline.durationPinned === true ||
+    hasOwnClock(layer) ||
+    (args.doc.cuts?.length ?? 0) > 1
+  ) {
     return applyPresetPinned(args, preset, layer, strength, speed, params)
   }
 
@@ -461,7 +487,7 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
   // 레지스트리가 길이를 정해 주면 그대로 쓴다. 프리셋이 홀드 배수로 스냅한 결과가
   // 여기 들어오므로 그 값을 기준선으로 되먹이면 안 된다 (PresetRef.baseSec 주석).
   const derived = Math.round(targetSec * fps)
-  const durationFrames = clamp(Math.round(read.durationFrames ?? derived), 2, FRAMES_MAX)
+  const durationFrames = clamp(Math.round(read.durationFrames ?? derived), 2, MOTION_FRAMES_MAX)
 
   const allowExit = preset.overscan === 'allowEmpty'
   const result: PresetApplyResult = {
@@ -484,6 +510,7 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
   if (read.charAnim) result.charAnim = read.charAnim
   if (read.perspective !== undefined) result.perspective = read.perspective
   if (read.anchor) result.anchor = read.anchor
+  if (read.notices) result.notices = read.notices
   if (!allowExit) {
     const reference = containReferenceScale({
       doc: args.doc,
@@ -527,7 +554,9 @@ function applyPresetPinned(
   params: Record<string, number | string | boolean>,
 ): PresetApplyResult {
   const doc = args.doc
-  const total = clamp(Math.round(doc.timeline.durationFrames), 2, FRAMES_MAX)
+  const docTotal = clamp(Math.round(doc.timeline.durationFrames), 2, FRAMES_MAX)
+  // 모션을 앉힐 길이는 이 레이어의 한 바퀴다. 자기 시계가 없으면 문서 길이와 같다.
+  const total = clamp(layerClock(layer, docTotal).frames, 2, FRAMES_MAX)
   const fps = doc.timeline.fps > 0 ? doc.timeline.fps : 25
   const totalSec = total / fps
   const naturalSec = Math.max(0.04, presetDurationMs(preset) / 1000)
@@ -561,6 +590,8 @@ function applyPresetPinned(
       // resolveSpan 은 baseSec / speed * fps 를 쓴다. 여기서 speed 를 미리 곱해
       // 두면 프리셋이 내는 한 주기가 정확히 span 프레임이 된다.
       baseSec: (span * speed) / fps,
+      // 한 주기의 천장은 이 레이어의 길이다. 긴 문서에서는 120 프레임을 넘을 수 있다.
+      spanMax: total,
     }),
   )
   const read = readEmission(emission)
@@ -590,12 +621,13 @@ function applyPresetPinned(
   const result: PresetApplyResult = {
     tracks,
     modifiers,
-    durationFrames: total,
+    // 문서 길이는 그대로다. 레이어의 길이(total)와 다를 수 있다.
+    durationFrames: docTotal,
     /*
      * baseSec / speed = 못박은 길이. setDurationFrames 가 되짚는 공식과 같은 값이라
      * 못박기를 풀어도 기준선이 지금 길이에서 이어진다.
      */
-    baseSec: totalSec * speed,
+    baseSec: (docTotal / fps) * speed,
     baseFps: fps,
     allowExit,
     suggestedLoop: read.suggestedLoop,
@@ -606,6 +638,7 @@ function applyPresetPinned(
   if (read.charAnim) result.charAnim = read.charAnim
   if (read.perspective !== undefined) result.perspective = read.perspective
   if (read.anchor) result.anchor = read.anchor
+  if (read.notices) result.notices = read.notices
   if (!allowExit) {
     const reference = containReferenceScale({
       doc,
@@ -670,8 +703,26 @@ function retimeEffectForTile(
   offsets: readonly number[],
 ): EffectInstance {
   const total = offsets[offsets.length - 1] ?? cycle
+  const reps = Math.max(1, offsets.length - 1)
   const out: EffectInstance = { ...effect }
-  if (effect.range) {
+  /*
+   * 효과도 주기마다 되풀이한다 (EffectInstance.period).
+   *
+   * 예전에는 구간을 전체 길이로 늘이기만 했다. 그러면 흔들림은 여덟 번 튀는데 화면
+   * 깨짐은 두 번만, 그것도 네 배 길게 나왔다. 물결과 주사선처럼 "루프당 몇 번" 으로
+   * 도는 값은 문서 전체를 한 바퀴로 세어 속도 슬라이더가 아무 일도 하지 않았다.
+   */
+  const period = total / reps
+  if (reps > 1 && period >= 2) {
+    out.period = period
+    if (effect.range) {
+      const last = Math.max(0, Math.ceil(period) - 1)
+      out.range = [
+        clamp(Math.round((effect.range[0] * period) / cycle), 0, last),
+        clamp(Math.round((effect.range[1] * period) / cycle), 0, last),
+      ]
+    }
+  } else if (effect.range) {
     out.range = [
       clamp(Math.round((effect.range[0] * total) / cycle), 0, Math.max(0, total - 1)),
       clamp(Math.round((effect.range[1] * total) / cycle), 0, Math.max(0, total - 1)),

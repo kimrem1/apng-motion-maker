@@ -22,7 +22,10 @@ import { Renderer, WebGL2UnsupportedError } from '@/core/renderer/index.ts'
 import { GpuAssetCache } from '@/core/renderer/assetCache.ts'
 import { createGlContext, type GlContext } from '@/core/renderer/gl.ts'
 import { frameToSec, playheadFrame } from '@/core/time.ts'
+import { hasMediaLayers } from '@/core/media.ts'
 import { assetRegistry } from '@/state/assets.ts'
+import { mediaStore } from '@/state/mediaStore.ts'
+import { PreviewMedia } from '@/media/previewMedia.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { useUiStore } from '@/state/ui.ts'
 import { getPreviewDoc, subscribePreviewDoc } from '@/state/presetActions.ts'
@@ -53,6 +56,8 @@ export function useRenderer(): UseRendererResult {
   const playing = useUiStore((s) => s.playing)
   // 픽셀은 문서 밖(assetRegistry)에 있다. 문서가 그대로여도 비트맵이 들어오면 다시 그려야 한다.
   const assetRevision = useSyncExternalStore(assetRegistry.subscribe, assetRegistry.getRevision)
+  // 영상 / 소리 원본도 문서 밖에 있다. 파일을 열어 원본이 들어오면 다시 그려야 한다.
+  const mediaRevision = useSyncExternalStore(mediaStore.subscribe, mediaStore.getRevision)
 
   // 호스트를 state 로 들고 있어야 조건부 마운트(빈 상태 화면 등)에도 초기화가 다시 돈다.
   const [host, setHost] = useState<HTMLDivElement | null>(null)
@@ -72,6 +77,8 @@ export function useRenderer(): UseRendererResult {
   const rendererRef = useRef<Renderer | null>(null)
   const cacheRef = useRef<GpuAssetCache | null>(null)
   const targetRef = useRef<RenderTarget | null>(null)
+  /** 영상 / 소리 재생. 컨텍스트와 수명이 같다 (media/previewMedia.ts). */
+  const mediaRef = useRef<PreviewMedia | null>(null)
 
   // rAF 콜백은 렌더 시점의 클로저가 아니라 항상 최신 문서를 봐야 한다.
   //
@@ -123,6 +130,9 @@ export function useRenderer(): UseRendererResult {
 
     // sync 는 캐시 히트를 이미 처리한다. 매 프레임 불러도 싸다.
     const assets = cache.sync(d.assets, (id) => assetRegistry.get(id))
+
+    // 영상 레이어의 지금 프레임을 올리고, 미디어 요소를 재생 상태에 맞춘다.
+    mediaRef.current?.sync(d, frame, playingRef.current, renderer)
 
     // renderFrame 내부는 floor(t * fps) 로 정수 프레임을 되찾는다.
     // frame/fps 를 그대로 넘기면 부동소수 오차로 frame-1 이 될 수 있으므로
@@ -208,6 +218,21 @@ export function useRenderer(): UseRendererResult {
     cacheRef.current = cache
     targetRef.current = { gl, width: initial.canvas.w, height: initial.canvas.h, fbo: null }
 
+    // 멈춘 상태에서 영상 프레임이 뒤늦게 준비되면 한 번 더 그린다.
+    const media = new PreviewMedia(() => {
+      dirtyRef.current = true
+      requestRender()
+    })
+    mediaRef.current = media
+    /*
+     * 탭이 가려지면 rAF 가 멈춘다. 그런데 미디어 요소는 혼자 계속 재생해서, 화면은
+     * 멈췄는데 소리만 흐른다. 가려지는 순간 멈추고, 돌아오면 다음 틱이 다시 맞춘다.
+     */
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') media.pauseAll()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     // 내보내기가 프리뷰와 같은 컨텍스트/에셋을 쓰게 한다.
     // 컨텍스트를 따로 만들면 "프리뷰 = 결과물" 약속이 깨진다.
     const publish = (r: Renderer): void => {
@@ -243,6 +268,8 @@ export function useRenderer(): UseRendererResult {
       }
       // 헛도는 재생 루프를 멈춘다. 이게 없으면 그림은 굳은 채 시간만 흐른다.
       useUiStore.getState().setPlaying(false)
+      // 렌더러가 없으면 그리기 길이 미디어 동기화 앞에서 돌아간다. 소리는 여기서 직접 멈춘다.
+      media.pauseAll()
       setGlEpoch((n) => n + 1)
       announceFailure('그래픽 장치와의 연결이 끊겼습니다. 복구를 시도합니다.')
     }
@@ -284,6 +311,9 @@ export function useRenderer(): UseRendererResult {
       canvas.removeEventListener('webglcontextrestored', onRestored)
       // dispose 보다 먼저 등록을 걷어야 내보내기가 죽은 컨텍스트를 잡지 않는다.
       setActiveRenderer(null)
+      document.removeEventListener('visibilitychange', onVisibility)
+      media.dispose()
+      mediaRef.current = null
       if (pendingRafRef.current !== 0) {
         cancelAnimationFrame(pendingRafRef.current)
         pendingRafRef.current = 0
@@ -355,7 +385,11 @@ export function useRenderer(): UseRendererResult {
         startMsRef.current,
         cur.timeline.fps,
         cur.timeline.durationFrames,
-        cur.timeline.loop.mode,
+        /*
+         * 영상이나 소리가 든 문서는 되감지 않는다. 영상과 소리는 거꾸로 흐르지 못하고,
+         * 내보낸 MP4 도 처음부터 끝까지 한 번만 간다 (export/mp4). 왕복은 이어 돌기로 본다.
+         */
+        cur.timeline.loop.mode === 'pingPong' && hasMediaLayers(cur) ? 'loop' : cur.timeline.loop.mode,
       )
 
       // 화면 주사율이 fps 보다 높을 때 같은 프레임을 다시 그리지 않는다.
@@ -385,7 +419,7 @@ export function useRenderer(): UseRendererResult {
   useEffect(() => {
     dirtyRef.current = true
     requestRender()
-  }, [doc, assetRevision, requestRender])
+  }, [doc, assetRevision, mediaRevision, requestRender])
 
   // 미리보기 문서가 얹히거나 걷힐 때도 다시 그린다.
   useEffect(

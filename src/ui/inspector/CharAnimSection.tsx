@@ -23,6 +23,7 @@ import {
   type CharEase,
   type CharInMode,
   type CharOrder,
+  type CharUnit,
   type Layer,
 } from '@/core/types.ts'
 import {
@@ -44,6 +45,12 @@ const CHAR_EASE_OPTIONS = CHAR_EASE_LIST.map((value: CharEase) => ({
 const CHAR_ORDER_OPTIONS = (
   ['forward', 'backward', 'center', 'edges', 'random'] as CharOrder[]
 ).map((value) => ({ value, label: CHAR_ORDER_LABELS[value] }))
+
+const CHAR_UNIT_OPTIONS: readonly { value: CharUnit; label: string }[] = [
+  { value: 'char', label: '글자 하나씩' },
+  { value: 'word', label: '낱말 하나씩' },
+  { value: 'line', label: '줄 하나씩' },
+]
 
 function modeOptions(forText: boolean): { value: CharInMode; label: string }[] {
   const list = forText ? CHAR_IN_MODE_LIST : CHAR_IN_OBJECT_MODES
@@ -144,6 +151,14 @@ export function CharAnimSection({ layer }: { layer: Layer }) {
                   hint="0 이면 기계처럼 균일합니다. 조금 흔들어야 사람이 만든 것처럼 보입니다."
                   ariaLabel="글자마다 도착 시간을 흔드는 정도"
                   onChange={(v) => setLayerCharAnim(layer.id, { jitter: v })}
+                />
+                <SelectField
+                  label="단위"
+                  value={anim?.unit ?? 'char'}
+                  options={CHAR_UNIT_OPTIONS}
+                  ariaLabel="한 번에 들어오는 단위"
+                  hint="낱말이나 줄을 고르면 그 덩이의 글자들이 한꺼번에 들어옵니다."
+                  onChange={(v) => setLayerCharAnim(layer.id, { unit: v })}
                 />
                 <SelectField
                   label="순서"

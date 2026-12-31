@@ -40,6 +40,10 @@ export const SHAPE_FS = /* glsl */ `#version 300 es
 precision highp float;
 
 uniform vec4 u_color;
+// 그라디언트. u_gradType 0 = 단색, 1 = 직선, 2 = 원형.
+uniform vec4 u_color2;
+uniform int u_gradType;
+uniform vec2 u_gradDir;
 uniform float u_opacity;
 uniform vec2 u_size;
 uniform float u_stroke;
@@ -272,7 +276,22 @@ void main() {
   float aa = max(fwidth(d), 1e-4);
   float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
 
-  float a = cov * u_color.a * u_opacity * mmRevealMask(v_uv);
-  fragColor = vec4(mix(u_color.rgb, u_tintColor, u_tintAmount) * a, a);
+  /*
+   * 그라디언트는 도형의 바깥 사각형 기준이다. 직선은 방향축에 내린 그림자가
+   * -1 에서 1 로 가는 구간을, 원형은 가운데에서 가장자리까지를 0 에서 1 로 본다.
+   * 색은 straight 로 섞고 premultiply 는 맨 끝에 한 번만 한다.
+   */
+  vec4 col = u_color;
+  if (u_gradType != 0) {
+    vec2 q = (v_uv - 0.5) * 2.0;
+    float span = abs(u_gradDir.x) + abs(u_gradDir.y);
+    float t = u_gradType == 2
+      ? clamp(length(q), 0.0, 1.0)
+      : clamp(dot(q, u_gradDir) / max(span, 1e-4) * 0.5 + 0.5, 0.0, 1.0);
+    col = mix(u_color, u_color2, t);
+  }
+
+  float a = cov * col.a * u_opacity * mmRevealMask(v_uv);
+  fragColor = vec4(mix(col.rgb, u_tintColor, u_tintAmount) * a, a);
 }
 `

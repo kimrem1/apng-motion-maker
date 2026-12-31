@@ -34,6 +34,8 @@ export interface ClipInput {
   clipToBelow?: boolean
   folderId?: string
   isFolder?: boolean
+  /** 소리 레이어. 그림이 없어 밑판 후보에서 빠진다. */
+  audio?: boolean
   visible: boolean
 }
 
@@ -103,11 +105,14 @@ export function clipBaseIndexes(layers: readonly ClipInput[]): number[] {
      *   - 폴더 아이디가 다르면 앞 형제(폴더)의 안쪽이다. 형제가 아니므로 건너뛴다.
      *   - 부모 폴더 자신을 만나면 이 집의 첫 자리라는 뜻이다. 더 내려가면 폴더 밖이
      *     되므로 멈춘다. 폴더 경계를 넘는 자르기는 만들지 않는다.
+     *   - 소리 레이어는 건너뛴다. 그린 자리가 없어서, 밑판으로 잡으면 위 레이어가
+     *     통째로 사라진다. 영상 편집에서는 소리 줄이 그림 사이에 끼어 있기 쉽다.
      */
     for (let j = i - 1; j >= 0; j -= 1) {
       const candidate = layers[j]!
       if (layer.folderId !== undefined && candidate.layerId === layer.folderId) break
       if (candidate.folderId !== layer.folderId) continue
+      if (candidate.audio === true) continue
       if (candidate.clipToBelow === true) continue
       out[i] = j
       break

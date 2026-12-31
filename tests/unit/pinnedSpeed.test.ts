@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createEmptyProject, createImageLayer, resetIdCounter } from '@/core/factory.ts'
 import { SPEED_MIN, type AssetRef } from '@/core/types.ts'
+import { effectLocalFrame, isEffectActiveAt } from '@/effects/registry.ts'
 import { MOTION_PRESETS } from '@/motions/registry.ts'
 import { applyPresetToLayer } from '@/motions/apply.ts'
 import { migrateProject } from '@/project/migrate.ts'
@@ -235,5 +236,75 @@ describe('못박은 문서에서의 도형 세트', () => {
         expect(out?.durationFrames, `${scene.id} x${speed}`).toBe(40)
       }
     }
+  })
+})
+
+/**
+ * 효과도 모션과 같은 박자로 되풀이한다 (EffectInstance.period).
+ *
+ * 못박은 문서에서 모션은 한 주기를 여러 번 이어 붙인다. 효과가 문서 전체를 한 바퀴로
+ * 세면 물결은 느려지고 속도 슬라이더는 아무 일도 하지 않는다.
+ */
+describe('못박은 문서의 효과 박자', () => {
+  const effectsOf = () => useDocumentStore.getState().doc.layers[0]!.effects
+
+  it('이음새형 프리셋의 효과는 주기마다 되풀이된다', () => {
+    reset()
+    const store = useDocumentStore.getState()
+    store.setFps(25)
+    store.setDurationFrames(100)
+    applyAt('glitch.wave', 1)
+    const slow = effectsOf().find((e) => e.period !== undefined)
+    expect(slow).toBeDefined()
+    // 한 바퀴 길이의 정수 배가 문서 길이다. 그래야 문서 끝에서 이음새가 맞는다.
+    const reps = 100 / slow!.period!
+    expect(reps).toBeGreaterThan(1)
+    expect(Math.abs(reps - Math.round(reps))).toBeLessThan(1e-9)
+
+    // 속도를 올리면 한 바퀴가 짧아진다.
+    applyAt('glitch.wave', 2)
+    const fast = effectsOf().find((e) => e.period !== undefined)
+    expect(fast!.period!).toBeLessThan(slow!.period!)
+  })
+
+  it('효과의 구간도 한 바퀴 안에서 되풀이된다', () => {
+    const fx = {
+      id: 'e1', type: 'fx.grain', enabled: true, seed: 1, holdFrames: 1, requiresHistory: false,
+      range: [2, 5] as [number, number], period: 12.5, params: {},
+    }
+    const active = Array.from({ length: 50 }, (_, f) => isEffectActiveAt(fx, f))
+    // 0, 12.5, 25, 37.5 에서 새 바퀴가 시작한다. 바퀴마다 같은 자리에서 켜진다.
+    expect(active.slice(0, 8)).toEqual([false, false, true, true, true, true, false, false])
+    expect(active[25 + 2]).toBe(true)
+    expect(active[25 + 6]).toBe(false)
+    expect(active[25]).toBe(false)
+    expect(effectLocalFrame(fx, 25)).toBeCloseTo(0, 6)
+  })
+
+  it('한 바퀴 길이는 저장 파일을 왕복한다. 뜻 없는 값은 키를 남기지 않는다', () => {
+    reset()
+    const store = useDocumentStore.getState()
+    store.setFps(25)
+    store.setDurationFrames(100)
+    applyAt('glitch.wave', 1)
+    const doc = useDocumentStore.getState().doc
+    const back = migrateProject(JSON.parse(JSON.stringify(doc))).doc
+    expect(back.layers[0]!.effects.map((e) => e.period)).toEqual(doc.layers[0]!.effects.map((e) => e.period))
+
+    const raw = JSON.parse(JSON.stringify(doc))
+    raw.layers[0].effects[0].period = 1
+    expect('period' in migrateProject(raw).doc.layers[0]!.effects[0]!).toBe(false)
+  })
+
+  it('조합 프리셋의 부품이 긴 주기 끝까지 키를 놓는다', () => {
+    reset()
+    const store = useDocumentStore.getState()
+    store.setFps(30)
+    store.setDurationFrames(240)
+    applyAt('combo.driftSway', 0.5)
+    const layer = useDocumentStore.getState().doc.layers[0]!
+    const lastKey = Math.max(...layer.tracks.flatMap((t) => t.keys.map((k) => k.f)))
+    // 예전에는 부품의 키가 120 에서 끊겨 뒤쪽 4초가 멈춰 있었다.
+    expect(lastKey).toBeGreaterThan(200)
   })
 })

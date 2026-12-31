@@ -20,6 +20,7 @@ import {
   CANVAS_MIN,
   FPS_CHOICES,
   FRAMES_MAX,
+  MOTION_FRAMES_MAX,
   MOTION_REPEAT_MAX,
   MOTION_REPEAT_MIN,
   SPEED_DEFAULT,
@@ -29,6 +30,7 @@ import {
   RENDER_REVISION,
   SCHEMA_ID,
   type BackgroundType,
+  BLEND_MODE_LIST,
   type BlendMode,
   type CompositeOp,
   type EffectInstance,
@@ -52,6 +54,7 @@ import {
   type ShapeSpec,
   type SpringFit,
   type TextSpec,
+  type MediaSpec,
   type SpringSpec,
   type Track,
   type TrackProp,
@@ -60,6 +63,8 @@ import {
 import { TRACK_DEFAULTS, createEmptyProject } from '@/core/factory.ts'
 import { normalizeShapeSpec } from '@/core/shape.ts'
 import { normalizeRevealSpec } from '@/core/reveal.ts'
+import { isMediaLayer, normalizeMediaSpec } from '@/core/media.ts'
+import { canRepeat, normalizeRepeatSpec } from '@/core/repeat.ts'
 import { normalizeTextSpec } from '@/core/text.ts'
 import { normalizeCharAnimSpec } from '@/core/charAnim.ts'
 import { CUT_FRAMES_MIN, cutRanges, cutsTotalFrames, normalizeCut } from '@/core/cuts.ts'
@@ -88,8 +93,17 @@ const LOOP_MODES: LoopMode[] = ['once', 'loop', 'pingPong', 'loopWithHold']
 const BACKGROUND_TYPES: BackgroundType[] = ['alpha', 'solid', 'blurExtend', 'mirror']
 const SAFE_POLICIES: SafeZonePolicy[] = ['autoFit', 'backgroundFill', 'warn', 'allowEmpty']
 const FIT_MODES: FitMode[] = ['cover', 'contain', 'fill', 'none']
-const BLEND_MODES: BlendMode[] = ['normal', 'multiply', 'screen', 'overlay', 'lighten', 'darken']
-const LAYER_TYPES: LayerType[] = ['image', 'solid', 'group', 'shape', 'text', 'particle']
+const BLEND_MODES: readonly BlendMode[] = BLEND_MODE_LIST
+const LAYER_TYPES: LayerType[] = [
+  'image',
+  'solid',
+  'group',
+  'shape',
+  'text',
+  'particle',
+  'video',
+  'audio',
+]
 const SPRING_MODES: SpringSpec['mode'][] = ['physical', 'visual']
 const SPRING_FITS: SpringFit[] = ['springDrivesDuration', 'fitToDuration']
 
@@ -450,6 +464,11 @@ function normalizeEffect(
     delete fx.range
   }
 
+  // 한 바퀴 길이. 뜻 없는 값은 키를 남기지 않는다.
+  const period = Number(raw.period)
+  if (Number.isFinite(period) && period >= 2) fx.period = Math.min(period, FRAMES_MAX)
+  else delete fx.period
+
   return fx
 }
 
@@ -647,6 +666,25 @@ function normalizeLayer(
     ...(typeof raw.outFade === 'number' && raw.outFade > 0
       ? { outFade: Math.round(raw.outFade) }
       : {}),
+    /*
+     * 레이어 시계 (core/clock.ts). 있을 때만 넣는다.
+     *
+     * 0 과 "없음" 은 같은 뜻이라 0 은 남기지 않는다. 남기면 시계를 한 번도 손대지
+     * 않은 옛 파일과 왕복 JSON 이 달라진다. 음수는 허용한다. 소스의 앞부분을 문서
+     * 시작 전으로 밀어 둔 영상(앞을 잘라 낸 클립)이 그 값을 갖는다.
+     */
+    ...(typeof raw.timeOffset === 'number' &&
+    Number.isFinite(raw.timeOffset) &&
+    Math.round(raw.timeOffset) !== 0
+      ? { timeOffset: clamp(Math.round(raw.timeOffset), -FRAMES_MAX * 8, FRAMES_MAX * 8) }
+      : {}),
+    ...(typeof raw.timeSpan === 'number' && Number.isFinite(raw.timeSpan) && raw.timeSpan >= 1
+      ? { timeSpan: Math.min(FRAMES_MAX * 8, Math.round(raw.timeSpan)) }
+      : {}),
+    // 영상 / 소리의 재생 설정. 그 종류의 레이어에만 있고, 값 규칙은 core/media.ts 다.
+    ...(raw.type === 'video' || raw.type === 'audio'
+      ? { media: normalizeMediaSpec(isRecord(raw.media) ? (raw.media as Partial<MediaSpec>) : null) }
+      : {}),
     // 글자도 도형과 같은 규칙이다. 값 규칙은 core/text.ts 한 곳에만 있다.
     ...(isRecord(raw.text)
       ? { text: { ...raw.text, ...normalizeTextSpec(raw.text as Partial<TextSpec>) } }
@@ -743,6 +781,21 @@ function normalizeLayer(
     const v = layer[key]
     if (key in layer && !(typeof v === 'number' && Number.isFinite(v))) delete layer[key]
   }
+  // 시계도 같다. ...raw 가 살려 둔 0 이나 NaN 을 지운다.
+  if (
+    'timeOffset' in layer &&
+    !(typeof layer.timeOffset === 'number' && Number.isFinite(layer.timeOffset) && layer.timeOffset !== 0)
+  ) {
+    delete layer.timeOffset
+  }
+  if (
+    'timeSpan' in layer &&
+    !(typeof layer.timeSpan === 'number' && Number.isFinite(layer.timeSpan) && layer.timeSpan >= 1)
+  ) {
+    delete layer.timeSpan
+  }
+  // 영상 / 소리가 아닌 레이어에 붙은 재생 설정은 뜻이 없다.
+  if ('media' in layer && layer.type !== 'video' && layer.type !== 'audio') delete layer.media
   // 반복 방식과 색 덧씌우기도 같은 규칙이다. ...raw 가 살려 둔 잘못된 값을 지운다.
   if ('motionLoop' in layer && layer.motionLoop !== 'pingPong' && layer.motionLoop !== 'once') {
     delete layer.motionLoop
@@ -777,6 +830,19 @@ function normalizeLayer(
    */
   if ('clipToBelow' in layer && layer.clipToBelow !== true) {
     delete layer.clipToBelow
+  }
+  // 뒤집기는 자르기가 켜져 있을 때만 뜻이 있다. 틀 전용도 참일 때만 남긴다.
+  if ('clipInvert' in layer && !(layer.clipInvert === true && layer.clipToBelow === true)) {
+    delete layer.clipInvert
+  }
+  if ('matteOnly' in layer && layer.matteOnly !== true) {
+    delete layer.matteOnly
+  }
+  // 반복 배치. 한 장짜리이거나 걸 수 없는 레이어면 키를 지운다.
+  if ('repeat' in layer) {
+    const repeat = canRepeat(layer) ? normalizeRepeatSpec(layer.repeat) : null
+    if (repeat) layer.repeat = repeat
+    else delete layer.repeat
   }
   /*
    * 글자 등장은 'none' 도 지운다.
@@ -909,6 +975,29 @@ function normalizeAssets(raw: unknown, bag: WarningBag): MotionProject['assets']
       hasAlpha: bool(item.hasAlpha, true),
     } as MotionProject['assets'][number]
 
+    /*
+     * 영상 / 소리 에셋. 종류를 모르면 그림으로 읽는다(키를 지운다).
+     * 길이가 없거나 틀린 에셋도 버리지 않는다. 가져올 때 다시 재면 된다.
+     */
+    if (item.kind === 'video' || item.kind === 'audio') {
+      asset.kind = item.kind
+      asset.mime = str(item.mime, item.kind === 'video' ? 'video/mp4' : 'audio/mpeg')
+      asset.durationSec = num(item.durationSec, 0, 0, 24 * 60 * 60)
+      if (item.hasAudio === true) asset.hasAudio = true
+      else delete asset.hasAudio
+      if (typeof item.sourceFps === 'number' && item.sourceFps > 0 && item.sourceFps <= 1000) {
+        asset.sourceFps = item.sourceFps
+      } else {
+        delete asset.sourceFps
+      }
+    } else {
+      delete asset.kind
+      delete asset.mime
+      delete asset.durationSec
+      delete asset.hasAudio
+      delete asset.sourceFps
+    }
+
     const rawPrep = item.prep
     if (!isRecord(rawPrep)) {
       delete asset.prep
@@ -973,7 +1062,7 @@ function normalizePresetRef(raw: unknown): MotionProject['presetRef'] | undefine
    * 두면 나눗셈이 폭발하므로 범위 밖은 없는 것으로 본다.
    */
   if (typeof raw.baseSec === 'number' && Number.isFinite(raw.baseSec) && raw.baseSec > 0) {
-    ref.baseSec = clamp(raw.baseSec, 0.04, FRAMES_MAX / 10)
+    ref.baseSec = clamp(raw.baseSec, 0.04, MOTION_FRAMES_MAX / 10)
   }
   if (typeof raw.baseFps === 'number' && Number.isFinite(raw.baseFps) && raw.baseFps > 0) {
     ref.baseFps = pickFps(raw.baseFps)
@@ -1204,7 +1293,13 @@ function normalizeProject(raw: RawRecord, known: ReadonlySet<string>, bag: Warni
     out.cuts = cuts
     // 컷이 있는 문서의 duration 은 컷 합계가 정본이다. 어긋난 채 남으면
     // 컷 패널의 길이 표시와 실제 재생 길이가 갈린다.
-    timeline.durationFrames = cutsTotalFrames(cuts)
+    //
+    // 영상이나 소리가 든 문서만 예외다. 거기서는 클립을 넣거나 끝 너머로 끌면 문서가
+    // 길어지는데 컷은 그대로다. 컷 합계로 되돌리면 다시 열 때마다 영상이 잘린다.
+    const cutsTotal = cutsTotalFrames(cuts)
+    timeline.durationFrames = layers.some((l) => isMediaLayer(l))
+      ? Math.max(cutsTotal, timeline.durationFrames)
+      : cutsTotal
   } else {
     delete out.cuts
   }

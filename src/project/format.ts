@@ -13,7 +13,7 @@
 
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate'
 
-import type { MotionProject } from '@/core/types.ts'
+import type { AssetRef, MotionProject } from '@/core/types.ts'
 
 import { migrateProject } from './migrate.ts'
 
@@ -29,6 +29,44 @@ const ASSET_PREFIX = 'assets/'
 const ASSET_SUFFIX = '.png'
 
 /**
+ * 영상 / 소리 에셋의 확장자.
+ *
+ * 영상과 소리는 원본 파일을 그대로 담는다. 확장자는 zip 을 직접 풀어 본 사람이
+ * 파일을 알아보게 하려는 것이고, 읽을 때는 문서의 mime 을 믿는다.
+ */
+const MEDIA_EXT_BY_MIME: Record<string, string> = {
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
+  'image/gif': '.gif',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/wave': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/aac': '.aac',
+  'audio/ogg': '.ogg',
+  'audio/webm': '.weba',
+  'audio/flac': '.flac',
+}
+const MEDIA_FALLBACK_EXT = '.bin'
+const KNOWN_SUFFIXES: readonly string[] = [
+  ASSET_SUFFIX,
+  MEDIA_FALLBACK_EXT,
+  ...new Set(Object.values(MEDIA_EXT_BY_MIME)),
+]
+
+/** 이 에셋을 zip 에 넣을 때의 확장자. 그림은 언제나 PNG 다. */
+export function assetEntrySuffix(asset: Pick<AssetRef, 'kind' | 'mime'> | undefined): string {
+  if (asset?.kind !== 'video' && asset?.kind !== 'audio') return ASSET_SUFFIX
+  const mime = (asset.mime ?? '').split(';')[0]!.trim().toLowerCase()
+  return MEDIA_EXT_BY_MIME[mime] ?? MEDIA_FALLBACK_EXT
+}
+
+/**
  * 고정 타임스탬프.
  *
  * 같은 문서는 언제 저장해도 같은 바이트가 나와야 "바뀐 게 없다"를 파일 비교로 알 수 있다.
@@ -38,8 +76,13 @@ const FIXED_MTIME = new Date(2000, 0, 1)
 
 export interface ProjectBundle {
   doc: MotionProject
-  /** assetId -> PNG 바이트 */
+  /** assetId -> 바이트. 그림은 PNG, 영상 / 소리는 원본 파일 그대로다. */
   assets: Map<string, Uint8Array>
+  /**
+   * 영상 / 소리의 원본을 파일 객체로 들고 있을 때 (자동저장에서 이어 열기).
+   * 있으면 assets 보다 먼저 쓴다. 바이트 배열로 한 번 더 복사하지 않으려는 길이다.
+   */
+  media?: Map<string, Blob>
 }
 
 export interface ReadProjectResult {
@@ -62,14 +105,15 @@ export class ProjectFormatError extends Error {
  * 경로 구분자나 비ASCII 문자로 zip 이 깨지지 않도록 인코딩해 둔다. 역변환이 가능해야 하므로
  * 되돌릴 수 없는 치환(sanitize) 이 아니라 encodeURIComponent 를 쓴다.
  */
-function assetEntryName(id: string): string {
-  return `${ASSET_PREFIX}${encodeURIComponent(id)}${ASSET_SUFFIX}`
+function assetEntryName(id: string, suffix: string = ASSET_SUFFIX): string {
+  return `${ASSET_PREFIX}${encodeURIComponent(id)}${suffix}`
 }
 
 function assetIdFromEntry(name: string): string | null {
   if (!name.startsWith(ASSET_PREFIX)) return null
-  if (!name.endsWith(ASSET_SUFFIX)) return null
-  const raw = name.slice(ASSET_PREFIX.length, name.length - ASSET_SUFFIX.length)
+  const suffix = KNOWN_SUFFIXES.find((s) => name.endsWith(s))
+  if (!suffix) return null
+  const raw = name.slice(ASSET_PREFIX.length, name.length - suffix.length)
   if (raw.length === 0 || raw.includes('/')) return null
   try {
     return decodeURIComponent(raw)
@@ -97,10 +141,11 @@ export function serializeProject(bundle: ProjectBundle): Uint8Array {
   // 문서는 텍스트라 압축이 잘 든다. 여기만 DEFLATE 를 건다.
   files[DOC_ENTRY] = [strToU8(JSON.stringify(bundle.doc)), { level: 9, mtime: FIXED_MTIME }]
 
+  const refs = new Map(bundle.doc.assets.map((a) => [a.id, a]))
   for (const [id, bytes] of bundle.assets) {
     if (id.length === 0) continue
-    // PNG 는 STORE. 재압축은 CPU 만 먹고 크기가 줄지 않는다.
-    files[assetEntryName(id)] = [bytes, { level: 0, mtime: FIXED_MTIME }]
+    // PNG 도 영상도 이미 압축된 바이트다. STORE. 재압축은 CPU 만 먹고 크기가 줄지 않는다.
+    files[assetEntryName(id, assetEntrySuffix(refs.get(id)))] = [bytes, { level: 0, mtime: FIXED_MTIME }]
   }
 
   return zipSync(files, { mtime: FIXED_MTIME })
@@ -150,7 +195,7 @@ export function readProjectBundle(bytes: Uint8Array): ReadProjectResult {
 
   const missing = migrated.doc.assets.filter((a) => !assets.has(a.id))
   if (missing.length > 0) {
-    warnings.push(`이미지 ${missing.length}개를 파일에서 찾지 못했습니다. 해당 레이어는 비어 보입니다.`)
+    warnings.push(`이미지나 영상 ${missing.length}개를 파일에서 찾지 못했습니다. 해당 레이어는 비어 보입니다.`)
   }
 
   return { bundle: { doc: migrated.doc, assets }, warnings }

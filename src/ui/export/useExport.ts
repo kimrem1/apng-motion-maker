@@ -9,9 +9,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { MotionProject } from '@/core/types.ts'
-import type { WebpWarning } from '@/export/webp/encoder.ts'
 import {
   ExportAbortError,
+  type ExportWarning,
   exportFrames,
   outputSize,
   runExport,
@@ -57,7 +57,7 @@ export interface ExportResult {
    * 무손실을 못 만들었거나 알파를 버린 경우가 여기 담긴다. 화면에 띄우지 않으면
    * 사용자는 결과를 다른 앱에서 열어 보기 전까지 원인을 알 방법이 없다.
    */
-  warnings?: WebpWarning[]
+  warnings?: ExportWarning[]
   /**
    * 이 결과를 만든 문서 스냅샷.
    *
@@ -233,7 +233,8 @@ export function useExport(): UseExportResult {
         height: out.height,
         frameCount: exportFrames(doc).length,
         fps: doc.timeline.fps,
-        loopLabel: loopLabel(doc),
+        // 영상 파일에는 반복 횟수가 들어가지 않는다. 반복은 재생하는 쪽이 정한다.
+        loopLabel: output.extension === 'mp4' ? '재생하는 곳의 설정을 따름' : loopLabel(doc),
         settings,
         ...(output.warnings && output.warnings.length > 0 ? { warnings: output.warnings } : {}),
         ...(timeline ? { timeline: { fps: doc.timeline.fps, durationFrames: doc.timeline.durationFrames } } : {}),

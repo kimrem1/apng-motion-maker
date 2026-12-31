@@ -14,6 +14,7 @@ import {
   SHAPE_SIZE_MAX,
   SHAPE_SIZE_MIN,
   type Layer,
+  type ShapeGradient,
   type ShapeKind,
   type ShapeSpec,
 } from './types.ts'
@@ -105,6 +106,7 @@ export function normalizeShapeSpec(raw: Partial<ShapeSpec> & { kind?: unknown })
 
   const width = num(raw.width, 240, SHAPE_SIZE_MIN, SHAPE_SIZE_MAX)
   const height = num(raw.height, 240, SHAPE_SIZE_MIN, SHAPE_SIZE_MAX)
+  const gradient = normalizeShapeGradient(raw.gradient)
 
   return {
     kind,
@@ -138,6 +140,21 @@ export function normalizeShapeSpec(raw: Partial<ShapeSpec> & { kind?: unknown })
       SHAPE_LIMITS.innerRatio.max,
     ),
     sweepDeg: num(raw.sweepDeg, 360, SHAPE_LIMITS.sweepDeg.min, SHAPE_LIMITS.sweepDeg.max),
+    ...(gradient ? { gradient } : {}),
+  }
+}
+
+/** 그라디언트를 믿을 수 있는 모양으로. 쓸 수 없는 값이면 null 이다 (단색으로 그린다). */
+export function normalizeShapeGradient(raw: unknown): ShapeGradient | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.color !== 'string' || !HEX_COLOR.test(r.color)) return null
+  const angle = typeof r.angle === 'number' && Number.isFinite(r.angle) ? r.angle : 90
+  return {
+    type: r.type === 'radial' ? 'radial' : 'linear',
+    color: r.color,
+    // 한 바퀴 안으로 접는다. 370 도와 10 도는 같은 방향이다.
+    angle: ((Math.round(angle) % 360) + 360) % 360,
   }
 }
 

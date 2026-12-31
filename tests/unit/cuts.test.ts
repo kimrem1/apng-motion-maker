@@ -231,8 +231,11 @@ describe('컷 액션', () => {
   it('컷 합계가 FRAMES_MAX 를 넘지 않는다 (넘치면 추가를 거부한다)', () => {
     // 컷 구간이 duration 밖으로 넘치면 그 컷에 넣은 레이어가 재생에도
     // 내보내기에도 영영 안 나온다. 예산 불변식이 그것을 막는다.
+    // 예산이 넉넉해서 기본 길이 컷으로는 끝에 닿지 않는다. 첫 컷을 예산 끝 가까이 늘려 둔다.
+    addCut()
+    setCutFrames(cutRangesOf(s().doc)[0]!.id, FRAMES_MAX - 60)
     let added = 0
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       if (addCut() === null) break
       added += 1
     }

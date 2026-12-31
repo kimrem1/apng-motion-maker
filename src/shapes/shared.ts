@@ -9,7 +9,7 @@
  * 카드 미리보기와 실제 삽입 결과가 일치한다.
  */
 
-import { FRAMES_MAX, SPEED_MAX, SPEED_MIN, type Track, type TrackProp, type TrackUnit } from '@/core/types.ts'
+import { FRAMES_MAX, MOTION_FRAMES_MAX, SPEED_MAX, SPEED_MIN, type Track, type TrackProp, type TrackUnit } from '@/core/types.ts'
 import { buildKeys, clamp, clamp01, type KeyPoint } from '@/motions/presets/shared.ts'
 import { fpsForDuration } from '@/motions/apply.ts'
 import type { SceneContext } from './types.ts'
@@ -93,7 +93,7 @@ export function timingOf(ctx: SceneContext, defaultMs: number): Timing {
       // 길이를 못박은 문서는 늘릴 수도 없다. 한 주기가 문서 전체인 자리에서 멈춘다.
       if (ctx.hardFit === true) return { span: total, fps, reps: 1 }
       // 한 주기도 다 못 담는다. 문서를 늘린다.
-      const span = clamp(Math.round(total / want), MAX_STOPS, FRAMES_MAX)
+      const span = clamp(Math.round(total / want), MAX_STOPS, Math.max(total, MOTION_FRAMES_MAX))
       return { span, fps, reps: 1 }
     }
     // 주기 하나가 MAX_STOPS 보다 짧아지면 키를 정수 프레임에 못 놓는다.
@@ -103,7 +103,7 @@ export function timingOf(ctx: SceneContext, defaultMs: number): Timing {
 
   const sec = defaultMs / 1000 / speed
   const fps = fpsForDuration(sec, ctx.fps > 0 ? ctx.fps : 25)
-  return { span: clamp(Math.round(sec * fps), MAX_STOPS, FRAMES_MAX), fps, reps: 1 }
+  return { span: clamp(Math.round(sec * fps), MAX_STOPS, MOTION_FRAMES_MAX), fps, reps: 1 }
 }
 
 /**

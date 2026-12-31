@@ -7,6 +7,7 @@ import type { AddImageInput } from '@/state/document.ts'
 
 import { probeAlpha } from './alphaProbe.ts'
 import { decodeImageFile, isSupportedImageFile } from './decode.ts'
+import { mediaFileKind } from '@/media/importMedia.ts'
 
 export type ImportedImage = AddImageInput & { warning?: string }
 
@@ -36,7 +37,8 @@ export async function importFromDataTransfer(dt: DataTransfer): Promise<File[]> 
 
   const push = (file: File | null): void => {
     if (!file) return
-    if (!isSupportedImageFile(file)) return
+    // 그림과 영상과 소리를 모두 받는다. 종류는 넣는 쪽(media/importFile.ts)이 가른다.
+    if (!isSupportedImageFile(file) && mediaFileKind(file) === null) return
     // items 와 files 에 같은 파일이 중복으로 들어오는 경우를 막는다.
     const key = `${file.name}|${file.size}|${file.lastModified}`
     if (seen.has(key)) return

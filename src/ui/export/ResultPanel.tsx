@@ -189,23 +189,28 @@ export function ResultPanel({
     link.click()
   }
 
+  const opaque = result.extension === 'mp4'
+
   return (
     <div className="mm-result">
       <div className="mm-result-preview">
-        <div className="mm-result-bgbar" role="group" aria-label="미리보기 배경">
-          {BACKGROUNDS.map((bg) => (
-            <button
-              key={bg.id}
-              type="button"
-              className="mm-bg-chip"
-              data-bg={bg.id}
-              aria-pressed={background === bg.id}
-              onClick={() => setBackground(bg.id)}
-            >
-              {bg.label}
-            </button>
-          ))}
-        </div>
+        {/* 영상에는 투명이 없다. 배경을 바꿔 볼 것이 없으므로 고르는 줄을 두지 않는다. */}
+        {opaque ? null : (
+          <div className="mm-result-bgbar" role="group" aria-label="미리보기 배경">
+            {BACKGROUNDS.map((bg) => (
+              <button
+                key={bg.id}
+                type="button"
+                className="mm-bg-chip"
+                data-bg={bg.id}
+                aria-pressed={background === bg.id}
+                onClick={() => setBackground(bg.id)}
+              >
+                {bg.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/*
           체커보드만 보여주면 흰 배경 앱에 올렸을 때 반투명 가장자리의 검은 테두리를
@@ -213,11 +218,16 @@ export function ResultPanel({
         */}
         <div
           className={
-            background === 'checker' ? 'mm-result-stage mm-checker' : 'mm-result-stage'
+            !opaque && background === 'checker' ? 'mm-result-stage mm-checker' : 'mm-result-stage'
           }
-          data-bg={background}
+          data-bg={opaque ? 'black' : background}
         >
-          {url ? <img className="mm-result-img" src={url} alt="내보낸 결과 미리보기" /> : null}
+          {!url ? null : result.extension === 'mp4' ? (
+            // 영상은 그림 태그로 열리지 않는다. 소리도 여기서 확인한다.
+            <video className="mm-result-img" src={url} controls loop autoPlay playsInline />
+          ) : (
+            <img className="mm-result-img" src={url} alt="내보낸 결과 미리보기" />
+          )}
         </div>
 
         <p className="mm-note">

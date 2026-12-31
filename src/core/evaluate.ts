@@ -20,6 +20,8 @@ import { charAnimIsActive, objectCharTransform } from './charAnim.ts'
 import { folderChain, isFolderLayer } from './group.ts'
 import { layerIntrinsicSize } from './shape.ts'
 import { layerTimeGate } from './cuts.ts'
+import { hasOwnClock, layerClock, toLayerFrame } from './clock.ts'
+import { applyRepeatOffset, canRepeat, repeatFrame } from './repeat.ts'
 import { evalTrack } from '@/easing/curve.ts'
 import { evalModifier } from '@/motions/generators.ts'
 
@@ -190,22 +192,35 @@ export function effectiveRepeat(layer: Layer, durationFrames: number): number {
  */
 export function layerLocalFrames(
   layer: Layer,
-  frame: number,
-  durationFrames: number,
-): { localFrame: number; modifierFrame: number } {
+  docFrame: number,
+  docDurationFrames: number,
+): { localFrame: number; modifierFrame: number; period: number } {
+  /*
+   * 먼저 문서 시간을 이 레이어의 시계로 옮긴다 (core/clock.ts).
+   * 자기 시계가 없는 레이어는 시작 0, 길이 = 문서 길이라서 아래 식이 예전과 같다.
+   */
+  const own = hasOwnClock(layer)
+  const clock = own ? layerClock(layer, docDurationFrames) : null
+  const frame = clock ? toLayerFrame(clock, docFrame) : docFrame
+  const durationFrames = clock ? clock.frames : docDurationFrames
+
   const repeat = effectiveRepeat(layer, durationFrames)
   const period = repeat > 1 ? durationFrames / repeat : durationFrames
   const loopMode = layer.motionLoop
   if (loopMode === 'pingPong') {
     const pos = period > 0 ? (frame % period) / period : 0
     const tri = pos < 0.5 ? pos * 2 : (1 - pos) * 2
-    return { localFrame: tri * durationFrames, modifierFrame: frame }
+    return { localFrame: tri * durationFrames, modifierFrame: frame, period }
   }
   if (loopMode === 'once') {
     const clamped = Math.min(frame, period)
-    return { localFrame: clamped * repeat, modifierFrame: clamped }
+    return { localFrame: clamped * repeat, modifierFrame: clamped, period }
   }
-  return { localFrame: repeat > 1 ? (frame % period) * repeat : frame, modifierFrame: frame }
+  return {
+    localFrame: repeat > 1 ? (frame % period) * repeat : frame,
+    modifierFrame: frame,
+    period,
+  }
 }
 
 export function resolveLayerTransform(
@@ -240,10 +255,8 @@ export function resolveLayerTransform(
    * 영영 샘플되지 않는다. 배수(repeat) 분기가 원래 그렇듯 흔들림은 문서 시간을 지키고,
    * once 만 주기 끝에서 멈춰 세운다. 멈춘 모션 위에서 흔들림만 계속되면 안 되기 때문이다.
    */
-  const { localFrame, modifierFrame } = layerLocalFrames(layer, frame, durationFrames)
-  // 모디파이어에는 프레임이 아니라 줄어든 길이를 넘긴다 (위 주석).
-  const repeat = effectiveRepeat(layer, durationFrames)
-  const period = repeat > 1 ? durationFrames / repeat : durationFrames
+  // 모디파이어에는 프레임이 아니라 줄어든 길이(period)를 넘긴다 (위 주석).
+  const { localFrame, modifierFrame, period } = layerLocalFrames(layer, frame, durationFrames)
 
   const t = identityTransform()
   t.anchorX = layer.anchor[0]
@@ -415,6 +428,9 @@ export function resolveComposition(
   const resolved: ResolvedLayer[] = []
   for (const layer of doc.layers) {
     const transform = resolveLayerTransformWithParents(doc, layer, frame)
+    // 효과와 파티클도 같은 시계로 돈다. 자기 시계가 없으면 싣지 않는다(옛 결과와 같게).
+    const ownClock = hasOwnClock(layer)
+    const clock = layerClock(layer, doc.timeline.durationFrames)
 
     // 보정은 양방향이다. 채우기 레이어는 1 보다 큰 값으로 키우고, 담기 레이어는
     // 1 보다 작은 값으로 줄인다. 1 초과만 반영하면 담기가 통째로 무시된다.
@@ -432,6 +448,8 @@ export function resolveComposition(
      */
     const gate = layerTimeGate(layer, frame)
     if (gate < 1) transform.opacity *= gate
+    // 구간과 폴더에서 물려받은 투명도. 반복 배치의 복사본에도 같은 값을 곱한다.
+    let inherited = gate
 
     /*
      * 폴더에 담긴 레이어.
@@ -450,6 +468,7 @@ export function resolveComposition(
       const folderTransform = resolveLayerTransformWithParents(doc, folder, frame)
       const folderGate = layerTimeGate(folder, frame)
       transform.opacity *= folderTransform.opacity * folderGate
+      inherited *= folderTransform.opacity * folderGate
       if (!folder.visible || folderGate <= 0) folderVisible = false
       if (!tintSpec && folder.tint && folder.tint.amount > 0) tintSpec = folder.tint
     }
@@ -460,18 +479,26 @@ export function resolveComposition(
       tint = { r, g, b, amount: Math.min(1, Math.max(0, tintSpec.amount)) }
     }
 
-    resolved.push({
+    const base: ResolvedLayer = {
       layerId: layer.id,
       assetId: layer.assetId,
-      visible: layer.visible && folderVisible && gate > 0,
+      // 소리 레이어는 그릴 것이 없다. 숨긴 것으로 넘겨 렌더러의 모든 길에서 빠지게 한다.
+      visible: layer.visible && folderVisible && gate > 0 && layer.type !== 'audio',
       z: layer.z,
       fit: layer.fit,
       blend: layer.blend,
       transform,
       effects: layer.effects,
+      ...(ownClock
+        ? { clock: { frame: toLayerFrame(clock, frame), durationFrames: clock.frames } }
+        : {}),
+      ...(layer.type === 'video' ? { video: true } : {}),
+      ...(layer.type === 'audio' ? { audio: true } : {}),
       ...(isFolderLayer(layer) ? { isFolder: true } : {}),
       ...(layer.folderId ? { folderId: layer.folderId } : {}),
       ...(layer.clipToBelow === true ? { clipToBelow: true } : {}),
+      ...(layer.clipToBelow === true && layer.clipInvert === true ? { clipInvert: true } : {}),
+      ...(layer.matteOnly === true ? { matteOnly: true } : {}),
       // 도형이 아닌 레이어에는 키 자체를 만들지 않는다. JSON 비교로 결정론을
       // 확인하는 테스트가 있어서 undefined 를 실어 보내도 결과는 같지만,
       // 뜻이 없는 키를 남기지 않는 편이 읽기 쉽다.
@@ -491,7 +518,49 @@ export function resolveComposition(
       // 가리기도 같은 규칙이다. 'none' 이면 아예 싣지 않아 렌더러가 유니폼조차 만지지 않는다.
       ...(layer.reveal && layer.reveal.mode !== 'none' ? { reveal: layer.reveal } : {}),
       ...(tint ? { tint } : {}),
-    })
+    }
+
+    /*
+     * 반복 배치. 복사본을 원본보다 먼저 넣는다.
+     *
+     * z 가 같으면 넣은 순서대로 그려지므로(정렬이 안정적이다) 원본이 맨 위에 온다.
+     * 잔상이 원본 뒤에 깔리는 순서다. 원본이 마지막이라는 것은 자르기 판정에도
+     * 쓰인다. 같은 id 가 여럿일 때 core/clip.ts 는 마지막 것을 그 레이어로 본다.
+     */
+    const repeat = layer.repeat && canRepeat(layer) && base.visible ? layer.repeat : undefined
+    if (repeat) {
+      // 돌아 잇는 것은 실제로 되풀이되는 문서에서만이다. "한 번만" 과 "왕복" 은 0프레임
+      // 앞에 끝 장면이 오지 않으므로, 돌려 이으면 시작하자마자 끝 자세의 복사본이 보인다.
+      const loopMode = doc.timeline.loop.mode
+      const wrap =
+        doc.timeline.durationPinned !== true && (loopMode === 'loop' || loopMode === 'loopWithHold')
+      for (let i = repeat.count - 1; i >= 1; i -= 1) {
+        const at = repeatFrame(repeat, i, frame, doc.timeline.durationFrames, wrap)
+        let t: ResolvedTransform
+        if (at === frame) {
+          t = { ...transform }
+        } else {
+          t = resolveLayerTransformWithParents(doc, layer, at)
+          if (need && need.correction !== 1) {
+            t.scaleX *= need.correction
+            t.scaleY *= need.correction
+          }
+          t.opacity *= inherited
+        }
+        applyRepeatOffset(repeat, i, t)
+        if (t.opacity <= 0) continue
+        resolved.push({
+          ...base,
+          transform: t,
+          instance: i,
+          // 효과와 글자 등장도 늦춘 시각으로 돈다.
+          ...(base.clock && at !== frame
+            ? { clock: { frame: toLayerFrame(clock, at), durationFrames: clock.frames } }
+            : {}),
+        })
+      }
+    }
+    resolved.push(base)
   }
   resolved.sort((a, b) => a.z - b.z)
   return resolved

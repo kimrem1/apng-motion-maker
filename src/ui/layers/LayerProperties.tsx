@@ -36,6 +36,8 @@ import {
   setLayerBlend,
   setLayerParallax,
   setLayerClip,
+  setLayerClipInvert,
+  setLayerMatteOnly,
   setLayerFolder,
   setLayerParent,
 } from './layerDocActions.ts'
@@ -163,6 +165,7 @@ export function LayerProperties({ layer }: LayerPropertiesProps) {
       clipToBelow: i === index ? true : l.clipToBelow,
       ...(l.folderId === undefined ? {} : { folderId: l.folderId }),
       isFolder: l.type === 'group',
+      ...(l.type === 'audio' ? { audio: true } : {}),
       visible: l.visible,
     }))
     const base = clipBaseIndexes(probe)[index] ?? -1
@@ -222,6 +225,26 @@ export function LayerProperties({ layer }: LayerPropertiesProps) {
               }`
             : '바로 아래에 기준이 될 레이어가 없습니다. 순서를 바꾸거나 아래에 한 장을 놓으세요.'}
         </p>
+        {layer.clipToBelow === true ? (
+          <ToggleField
+            label="바깥쪽만 보이기"
+            checked={layer.clipInvert === true}
+            ariaLabel="자르기를 뒤집어 아래 레이어 바깥쪽만 보이기"
+            onChange={(v) => setLayerClipInvert([layer.id], v)}
+          />
+        ) : null}
+        <ToggleField
+          label="틀로만 쓰기"
+          checked={layer.matteOnly === true}
+          ariaLabel="이 레이어는 그리지 않고 위 레이어를 자르는 틀로만 쓰기"
+          onChange={(v) => setLayerMatteOnly([layer.id], v)}
+        />
+        {layer.matteOnly === true ? (
+          <p className="mm-lyr-note">
+            이 레이어는 화면에 나오지 않습니다. 바로 위 레이어에서 「아래 모양으로 자르기」 를 켜면
+            이 모양대로 잘립니다.
+          </p>
+        ) : null}
 
         {insideMovingFolder ? (
           <p className="mm-lyr-note">

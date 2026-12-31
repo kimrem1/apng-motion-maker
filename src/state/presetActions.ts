@@ -8,6 +8,8 @@
  */
 
 import type { MotionProject } from '@/core/types.ts'
+import { loopFor } from '@/motions/presets/shared.ts'
+import { MOTION_PRESET_BY_ID } from '@/motions/registry.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { usePresetUiStore } from '@/state/presetUi.ts'
 import { useUiStore } from '@/state/ui.ts'
@@ -127,7 +129,7 @@ export function buildPresetDoc(presetId: string): MotionProject | null {
       isFirstApply,
     )
     // 확정 적용(applyPresetToDocument)의 shouldFollowLoopSuggestion 과 같은 규칙이다.
-    if (!isFirstApply || !shouldFollowLoopSuggestion(doc)) delete result.suggestedLoop
+    if (!shouldFollowLoopSuggestion(doc, isFirstApply)) delete result.suggestedLoop
     return withPresetApplied(doc, layerId, result)
   } catch {
     return null
@@ -142,8 +144,16 @@ export function buildPresetDoc(presetId: string): MotionProject | null {
  * 첫 적용이라고 예외로 두면, '한 번만' 을 먼저 고르고 프리셋을 누른 사용자의
  * 선택이 소리 없이 뒤집힌다.
  */
-function shouldFollowLoopSuggestion(doc: MotionProject): boolean {
-  return doc.timeline.loop.mode === 'loop'
+function shouldFollowLoopSuggestion(doc: MotionProject, isFirstApply: boolean): boolean {
+  if (isFirstApply) return doc.timeline.loop.mode === 'loop'
+  /*
+   * 프리셋을 갈아탈 때는, 지금 반복이 앞 프리셋의 제안 그대로일 때만 새 제안을 따른다.
+   * 그대로라는 것은 사용자가 손대지 않았다는 뜻이다. 따르지 않으면 왕복 전용 모션
+   * 다음에 고른 "한 바퀴 회전" 이 한 바퀴 돌고 거꾸로 되감긴다. 사용자가 직접 바꾼
+   * 반복은 제안과 달라져 있으므로 건드리지 않는다.
+   */
+  const previous = doc.presetRef ? MOTION_PRESET_BY_ID.get(doc.presetRef.id) : undefined
+  return previous !== undefined && doc.timeline.loop.mode === loopFor(previous.loopSafe)
 }
 
 /** 호버/포커스 시작. presetId 가 null 이면 미리보기를 끈다. */
@@ -243,7 +253,7 @@ export function applyPresetToDocument(presetId: string): PresetApplyReport {
     // 반복 방식은 공통 노브다. 프리셋을 갈아탄다고 사용자가 고른 반복을 덮으면
     // 조정값을 날린다. 제안은 첫 적용, 그것도 사용자가 반복을 아직 안 만졌을 때만
     // 따른다 (shouldFollowLoopSuggestion).
-    ...(result.suggestedLoop && isFirstApply && shouldFollowLoopSuggestion(store.doc)
+    ...(result.suggestedLoop && shouldFollowLoopSuggestion(store.doc, isFirstApply)
       ? { loopMode: result.suggestedLoop }
       : {}),
     /*
@@ -282,8 +292,22 @@ export function applyPresetToDocument(presetId: string): PresetApplyReport {
   presetUi.pushRecent(presetId)
   clearPreview()
 
-  return { ok: true, presetId, layerId, message: null }
+  /*
+   * 프리셋이 알리려는 말 중에서 사용자가 알아야 하는 것만 전한다. 점멸 경고는
+   * 광과민성 사용자에게 필요하고, "그림이 한 장 더 필요하다" 는 왜 기대한 모습이
+   * 아닌지를 설명한다. 길이 맞춤 같은 내부 사정은 전하지 않는다.
+   */
+  const notes = (result.notices ?? [])
+    .filter((n) => USER_FACING_NOTICES.has(n.code))
+    .map((n) => n.message)
+  return { ok: true, presetId, layerId, message: notes.length > 0 ? notes.join(' ') : null }
 }
+
+const USER_FACING_NOTICES: ReadonlySet<string> = new Set([
+  'needsSecondLayer',
+  'flashWarning',
+  'largeSourceRecommended',
+])
 
 
 /**
@@ -430,6 +454,9 @@ export function reapplyAppliedPresetSoon(): void {
     liveTimer = null
     liveLastAppliedAt = Date.now()
     const id = reapplyTargetId()
+    // 대상이 사라졌으면(실행취소, 레이어 변경) 대기도 끝난 것이다. 켜 둔 채 두면
+    // 그 뒤로 문서의 세기와 속도가 슬라이더에 반영되지 않는다.
+    if (!id) livePending = false
     if (!id || !livePending) return
     livePending = false
     applyLive(id)
@@ -439,7 +466,7 @@ export function reapplyAppliedPresetSoon(): void {
 /**
  * 노브 재적용이 아직 문서를 따라잡지 못한 상태인가.
  *
- * EasyMode 의 문서→노브 동기화가 이걸 확인해야 한다. 드래그 중 스로틀 대기
+ * 문서→노브 동기화(이 파일 끝의 syncPresetUiWithDoc)가 이걸 확인한다. 드래그 중 스로틀 대기
  * 구간에서는 노브가 문서보다 앞서 있는 것이 정상인데, 그때 문서 값으로 되돌리면
  * 드래그가 손과 싸운다. 반대로 대기가 없는데 둘이 다르면 실행취소로 문서만
  * 되돌아간 것이므로 문서가 진실이다.
@@ -459,8 +486,8 @@ export function commitMacroNow(): PresetApplyReport | null {
   }
   if (!livePending) return null
   const id = reapplyTargetId()
-  if (!id) return null
   livePending = false
+  if (!id) return null
   // 마지막 스로틀 발화가 이미 최종 값을 적용했으면 문서가 노브와 같다. 그때는
   // 재적용해도 트랙 id 만 갈리는 무의미한 변경이 생기므로 건너뛴다.
   const macro = useDocumentStore.getState().doc.presetRef?.macro
@@ -470,3 +497,43 @@ export function commitMacroNow(): PresetApplyReport | null {
   return applyLive(id)
 }
 
+
+// ---------------------------------------------------------------------------
+// 문서 -> 공통 노브 동기화
+// ---------------------------------------------------------------------------
+
+/**
+ * 문서의 presetRef 가 바뀌면 화면의 "적용된 프리셋 / 세기 / 속도" 를 거기에 맞춘다.
+ *
+ * appliedId 와 슬라이더 값은 화면 상태라 문서와 따로 논다. 맞추지 않으면
+ *   - 프리셋 A, B 를 차례로 걸고 실행취소하면 문서는 A 인데 슬라이더를 끄는 순간 B 가 다시 걸린다.
+ *   - 저장한 프로젝트를 열면 켜진 카드가 없고 슬라이더는 기본값이라, 같은 카드를 누르면
+ *     저장해 둔 세기가 기본값으로 덮인다.
+ *   - 다른 프로젝트를 열고 슬라이더를 건드리면 앞 문서의 프리셋이 새 문서에 심긴다.
+ * 문서가 진실이다. 화면 컴포넌트가 아니라 여기서 구독한다. 모션 탭이 닫혀 있어도 돌아야 한다.
+ */
+function syncPresetUiWithDoc(ref: MotionProject['presetRef']): void {
+  const ui = usePresetUiStore.getState()
+  if (!ref) {
+    // 적용을 되감았거나 프리셋 없는 문서를 열었다. 다음 적용은 첫 적용이다.
+    if (ui.appliedId !== null) ui.markApplied(null)
+    return
+  }
+  if (ui.appliedId !== ref.id) {
+    ui.setStrength(ref.macro.strength)
+    ui.setSpeed(ref.macro.speed)
+    ui.markApplied(ref.id)
+    return
+  }
+  /*
+   * 같은 프리셋이라도 실행취소로 문서의 세기와 속도만 되돌아간 경우가 있다. 다만 슬라이더를
+   * 끄는 중(재적용 대기)에는 노브가 문서보다 앞서 있는 것이 정상이다. 그때 되돌리면 손과 싸운다.
+   */
+  if (macroReapplyPending()) return
+  if (ui.strength !== ref.macro.strength) ui.setStrength(ref.macro.strength)
+  if (ui.speed !== ref.macro.speed) ui.setSpeed(ref.macro.speed)
+}
+
+useDocumentStore.subscribe((state, previous) => {
+  if (state.doc.presetRef !== previous.doc.presetRef) syncPresetUiWithDoc(state.doc.presetRef)
+})

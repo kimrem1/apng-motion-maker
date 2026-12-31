@@ -59,6 +59,8 @@ export const BLEND_OPTIONS: readonly { value: BlendMode; label: string }[] = [
   { value: 'overlay', label: '오버레이' },
   { value: 'lighten', label: '밝게' },
   { value: 'darken', label: '어둡게' },
+  { value: 'add', label: '더하기 (빛)' },
+  { value: 'difference', label: '차이' },
 ]
 
 /** 순환 탐지 깊이 상한. evaluate.ts 의 MAX_PARENT_DEPTH 와 같은 뜻이다. */
@@ -95,6 +97,16 @@ export function setLayerBlend(layerId: string, blend: BlendMode): void {
 /** 아래 레이어 모양으로 자를지. 값 규칙은 스토어 한 곳에만 있다. */
 export function setLayerClip(layerIds: string[], on: boolean): void {
   useDocumentStore.getState().setLayerClip(layerIds, on)
+}
+
+/** 자르기를 뒤집는다. 밑판 바깥에서만 보인다. */
+export function setLayerClipInvert(layerIds: string[], on: boolean): void {
+  useDocumentStore.getState().setLayerClipInvert(layerIds, on)
+}
+
+/** 자르는 틀로만 쓴다. 이 레이어 자신은 그려지지 않는다. */
+export function setLayerMatteOnly(layerIds: string[], on: boolean): void {
+  useDocumentStore.getState().setLayerMatteOnly(layerIds, on)
 }
 
 /** 레이어를 폴더에 넣거나 밖으로 꺼낸다. 값 규칙은 스토어 한 곳에만 있다. */

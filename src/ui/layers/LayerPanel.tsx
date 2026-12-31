@@ -1,5 +1,10 @@
 /**
- * 레이어 패널.
+ * 레이어 목록. 타임라인의 머리 열에 들어간다 (ui/timeline/Timeline.tsx).
+ *
+ * 예전에는 왼쪽 도크의 독립 패널이었다. 그때는 같은 레이어가 패널과 타임라인에
+ * 두 번 나왔고, 어느 줄이 어느 막대인지 눈으로 이어야 했다. 지금은 한 줄이
+ * 이름과 막대를 같이 가진다. 그래서 **행 높이는 타임라인의 클립 줄 높이와 반드시
+ * 같아야 한다** (layers.css 의 --mm-clip-row-h).
  *
  * 목록은 위가 앞이다. 문서 배열은 z 오름차순(0 이 맨 뒤)이라 뒤집어 그린다.
  * 포토샵/피그마를 쓴 사람은 예외 없이 그렇게 기대한다.
@@ -18,7 +23,7 @@
  *     Space 가시성, L 잠금, C 아래 모양으로 자르기, Enter/F2 이름 편집, Delete 삭제,
  *     Alt+상하 순서 이동,
  *     좌우 화살표로 폴더 접기/펴기
- *   합성 모드만 키보드로 못 바꾸는데, 그건 인스펙터의 LayerProperties 가 담당한다.
+ *   합성 모드는 행에 없다. 인스펙터의 LayerProperties 가 담당한다.
  */
 
 import {
@@ -33,9 +38,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 
-import type { BlendMode, Layer, ShapeSpec } from '@/core/types.ts'
+import type { Layer, ShapeSpec } from '@/core/types.ts'
 import { toHex6 } from '@/core/shape.ts'
 import { assetRegistry } from '@/state/assets.ts'
+import { getPoster, posterStore } from '@/media/poster.ts'
 import { useDocumentStore, withFolderContents } from '@/state/document.ts'
 import { useLayerUiStore, type LayerSelectMode } from '@/state/layerUi.ts'
 import { useUiStore } from '@/state/ui.ts'
@@ -47,7 +53,7 @@ import {
   timelineDropCommit,
   timelineDropHover,
 } from '@/ui/timeline/timelineDrop.ts'
-import { BLEND_OPTIONS, moveLayerTo, moveLayersTo, setLayerBlend, setLayerClip } from './layerDocActions.ts'
+import { moveLayerTo, moveLayersTo, setLayerClip } from './layerDocActions.ts'
 import { buildLayerRows, dropTarget, dropTargetMulti } from './layerTree.ts'
 import './layers.css'
 
@@ -269,12 +275,16 @@ export function LayerThumb({
   assetId,
   shape,
   name,
+  type,
 }: {
   assetId: string | null
   shape?: ShapeSpec
   name: string
+  /** 영상이면 썸네일을 따로 만들고, 소리면 그림 대신 파형 모양을 그린다. */
+  type?: Layer['type']
 }) {
   const revision = useSyncExternalStore(assetRegistry.subscribe, assetRegistry.getRevision)
+  const posterRevision = useSyncExternalStore(posterStore.subscribe, posterStore.getRevision)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -288,8 +298,19 @@ export function LayerThumb({
       paintShapeThumb(ctx, shape, canvas.width)
       return
     }
+    if (type === 'audio') {
+      // 소리에는 그림이 없다. 높낮이가 다른 막대 다섯 개로 "소리" 임을 알린다.
+      const heights = [0.3, 0.62, 0.9, 0.5, 0.74]
+      const unit = canvas.width / 16
+      ctx.fillStyle = getComputedStyle(canvas).color
+      heights.forEach((ratio, i) => {
+        const h = canvas.height * 0.7 * ratio
+        ctx.fillRect(unit * (3.5 + i * 2), (canvas.height - h) / 2, unit, h)
+      })
+      return
+    }
     if (!assetId) return
-    const bitmap = assetRegistry.get(assetId)
+    const bitmap = type === 'video' ? getPoster(assetId) : assetRegistry.get(assetId)
     if (!bitmap) return
 
     const scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height)
@@ -305,7 +326,7 @@ export function LayerThumb({
       h,
     )
     // revision 은 비트맵 교체 감지용이다. 값 자체는 쓰지 않는다.
-  }, [assetId, shape, revision])
+  }, [assetId, shape, type, revision, posterRevision])
 
   return (
     <canvas
@@ -441,7 +462,8 @@ export function LayerPanel() {
         const rect = rowRefs.current.get(id)?.getBoundingClientRect()
         return rect ? rect.top + rect.height / 2 : Number.POSITIVE_INFINITY
       })
-      const scrollHost = e.currentTarget.closest('.mm-scroll')
+      // 목록의 스크롤 컨테이너는 타임라인 본체(.tl__main)다.
+      const scrollHost = e.currentTarget.closest('.tl__main, .mm-scroll')
 
       dragRef.current = {
         pointerId: e.pointerId,
@@ -737,11 +759,30 @@ export function LayerPanel() {
     activeId && orderedIds.includes(activeId) ? activeId : (orderedIds[0] ?? null)
 
   return (
-    <section className="mm-panel mm-lyr-panel" aria-label="레이어">
-      <div className="mm-panel-head">
-        <span>레이어</span>
+    // 감싸는 요소를 두지 않는다. 머리 칸은 sticky 인데, 감싸면 그 상자가 끝나는
+    // 자리(속성 층)에서 머리 칸이 눈금자보다 먼저 떠내려간다.
+    <>
+      {/* 눈금자와 짝인 머리 칸. 높이와 sticky 는 타임라인(.tl__head-top)이 정한다. */}
+      <div className="tl__head-top mm-lyr-head">
+        <span className="mm-lyr-head-title">
+          레이어
+          <span className="mm-lyr-count" aria-hidden="true">
+            {layers.length}
+          </span>
+        </span>
 
         <span className="mm-lyr-head-actions">
+          <AddLayerMenu label="미디어" ariaLabel="이미지, 영상, 소리 추가" className="mm-btn mm-lyr-add-btn" />
+          <button
+            type="button"
+            className="mm-btn mm-lyr-add-btn"
+            title="사각형을 한 장 넣습니다. 종류와 색은 인스펙터에서 바꿉니다."
+            aria-label="도형 추가"
+            onClick={() => addSingleShape('rect')}
+          >
+            <IconShape />
+            <span className="mm-lyr-add-label">도형</span>
+          </button>
           {/*
             고른 레이어가 있으면 그것들을 담은 폴더를, 없으면 빈 폴더를 만든다.
             폴더는 그리는 것이 없고 자기 변환만 안쪽에 얹는다.
@@ -780,20 +821,10 @@ export function LayerPanel() {
           >
             <IconLock locked={!anyUnlocked} />
           </button>
-          <span className="mm-lyr-count" aria-hidden="true">
-            {layers.length}
-          </span>
         </span>
       </div>
 
-      <div className="mm-panel-body mm-scroll">
-        {rows.length === 0 ? (
-          <p className="mm-lyr-empty">
-            이미지를 끌어다 놓거나 Ctrl+V 로 붙여넣으세요. 아래 [도형 추가] 로 도형만 넣어도 됩니다.
-            <br />
-            아래 [이미지 추가] 로도 넣을 수 있어요.
-          </p>
-        ) : (
+      {rows.length === 0 ? null : (
           <ul
             className={listClass}
             role="listbox"
@@ -812,6 +843,7 @@ export function LayerPanel() {
                 'mm-lyr-row',
                 isFolder ? 'is-folder' : '',
                 isClipped ? 'is-clipped' : '',
+                layer.matteOnly === true ? 'is-matte' : '',
                 selected ? 'is-selected' : '',
                 layer.visible ? '' : 'is-hidden',
                 layer.locked ? 'is-locked' : '',
@@ -841,7 +873,7 @@ export function LayerPanel() {
                   data-depth={Math.min(4, row.depth)}
                   aria-selected={selected}
                   aria-expanded={isFolder ? !row.collapsed : undefined}
-                  aria-label={`${isFolder ? `폴더 ${layer.name}, ${row.childCount}장` : layer.name}${isClipped ? ', 아래 모양으로 잘림' : ''}${layer.visible ? '' : ', 숨김'}${layer.locked ? ', 잠김' : ''}`}
+                  aria-label={`${isFolder ? `폴더 ${layer.name}, ${row.childCount}장` : layer.name}${isClipped ? ', 아래 모양으로 잘림' : ''}${layer.matteOnly === true ? ', 틀로만 쓰임' : ''}${layer.visible ? '' : ', 숨김'}${layer.locked ? ', 잠김' : ''}`}
                   tabIndex={isActive ? 0 : -1}
                   onFocus={() => setActiveId(layer.id)}
                   onKeyDown={(e) => onRowKeyDown(e, layer, di)}
@@ -887,7 +919,12 @@ export function LayerPanel() {
                       <IconFolder />
                     </button>
                   ) : (
-                    <LayerThumb assetId={layer.assetId} shape={layer.shape} name={layer.name} />
+                    <LayerThumb
+                      assetId={layer.assetId}
+                      shape={layer.shape}
+                      name={layer.name}
+                      type={layer.type}
+                    />
                   )}
 
                   {isEditing ? (
@@ -946,6 +983,7 @@ export function LayerPanel() {
                     {layer.type === 'image' ? (
                       <ReplaceImageButton
                         layerId={layer.id}
+                        className="mm-icon-btn mm-lyr-act-more"
                         disabled={layer.locked}
                         title={
                           layer.locked
@@ -970,7 +1008,7 @@ export function LayerPanel() {
                     </button>
                     <button
                       type="button"
-                      className="mm-icon-btn"
+                      className="mm-icon-btn mm-lyr-act-more"
                       tabIndex={-1}
                       aria-pressed={isClipped}
                       /*
@@ -1003,7 +1041,7 @@ export function LayerPanel() {
                     </button>
                     <button
                       type="button"
-                      className="mm-icon-btn is-danger"
+                      className="mm-icon-btn is-danger mm-lyr-act-more"
                       tabIndex={-1}
                       /*
                        * 폴더는 안에 든 것까지 사라진다. 몇 장이 함께 지워지는지
@@ -1024,49 +1062,13 @@ export function LayerPanel() {
                       <IconTrash />
                     </button>
                   </span>
-
-                  <select
-                    className="mm-select mm-lyr-blend"
-                    value={layer.blend}
-                    tabIndex={-1}
-                    aria-label={`${layer.name} 합성 모드`}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setLayerBlend(layer.id, e.target.value as BlendMode)}
-                  >
-                    {BLEND_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
                 </li>
               )
             })}
           </ul>
         )}
 
-        {rows.length > 0 ? (
-          <p className="mm-lyr-help">
-            Ctrl 클릭으로 여러 장, Shift 클릭으로 범위 선택. 왼쪽 손잡이를 끌면 순서가 바뀝니다.
-            손잡이를 아래 타임라인으로 끌고 가면 그 프레임부터만 보이게 놓입니다.
-            폴더 앞 삼각형으로 접습니다.
-          </p>
-        ) : null}
-      </div>
-
-      <div className="mm-panel-foot">
-        <AddLayerMenu />
-        <button
-          type="button"
-          className="mm-btn mm-btn-block"
-          title="사각형을 한 장 넣습니다. 종류와 색은 인스펙터에서 바꿉니다."
-          onClick={() => addSingleShape('rect')}
-        >
-          <IconShape />
-          도형 추가
-        </button>
-      </div>
-    </section>
+    </>
   )
 }
 

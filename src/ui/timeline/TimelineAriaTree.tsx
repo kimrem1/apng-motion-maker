@@ -413,7 +413,8 @@ export interface ClipAriaListProps {
   /** 지금 고른 레이어들 */
   selected: ReadonlySet<string>
   onSelect(layerId: string, additive: boolean): void
-  onSetRange(layerId: string, start: number, end: number): void
+  /** shift 는 통째로 옮긴 거리다. 주면 레이어의 시계도 같이 간다 (영상의 내용이 따라온다). */
+  onSetRange(layerId: string, start: number, end: number, shift?: number): void
   onClearRange(layerId: string): void
   onGoToFrame(frame: number): void
 }
@@ -493,7 +494,7 @@ export function ClipAriaList({
         // 구간이 없으면 여기서 처음 생긴다. 폭은 그대로 두고 통째로 민다.
         const span = row.end - row.start + 1
         const start = Math.max(0, Math.min(last - span + 1, row.start + step))
-        onSetRange(row.layerId, start, start + span - 1)
+        onSetRange(row.layerId, start, start + span - 1, start - row.start)
         return
       }
       case 'Home': {

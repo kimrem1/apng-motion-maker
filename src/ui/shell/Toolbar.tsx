@@ -7,7 +7,8 @@
 import { useDocumentStore } from '@/state/document.ts'
 import { SKIP_TARGET_IDS } from '@/ui/a11y/SkipLinks.tsx'
 import { getCommandHost } from '@/ui/shortcuts/registry.ts'
-
+import { DocSettings } from './DocSettings.tsx'
+import { StatusBar } from './StatusBar.tsx'
 
 function IconMark() {
   return (
@@ -110,7 +111,12 @@ export function Toolbar({ onExport }: ToolbarProps) {
         </button>
       </div>
 
+      {/* 가운데는 문서 설정. 지금 값을 한 줄로 보이고, 누르면 바꾸는 판이 열린다. */}
+      <DocSettings />
+
       <div className="mm-toolbar-right">
+        {/* 저장 여부와 경고. 예전의 하단 상태 표시줄이 여기로 올라왔다. */}
+        <StatusBar />
         <button
           type="button"
           className="mm-icon-btn"

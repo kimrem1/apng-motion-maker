@@ -12,7 +12,9 @@
  */
 
 import { layerRange } from '@/core/cuts.ts'
+import { isMediaLayer, mediaNaturalFrames, mediaRate } from '@/core/media.ts'
 import type {
+  AssetRef,
   Interp,
   Keyframe,
   Layer,
@@ -222,6 +224,31 @@ export interface ClipRow {
   outFade: number
   /** 이 레이어의 모든 트랙 키 프레임. 중복 없이 오름차순이다. */
   keyFrames: number[]
+  /**
+   * 영상 / 소리의 원본이 놓인 자리. 원본의 첫 프레임과 마지막 프레임이 문서의 몇
+   * 프레임인가. 끝을 다듬을 때 이 밖으로는 늘릴 수 없다 (거기에는 그림이 없다).
+   * 반복 재생이면 끝이 없으므로 srcEnd 가 없다.
+   */
+  srcStart?: number
+  srcEnd?: number
+  /** 파형을 그릴 에셋과, 원본 시각으로 옮길 때 쓰는 속도 / 반복. 소리가 있는 레이어만 갖는다. */
+  wave?: { assetId: string; rate: number; loop: boolean; muted: boolean }
+}
+
+/** 영상 / 소리 레이어의 원본이 차지하는 문서 프레임. 그 외 레이어는 null. */
+export function mediaBounds(
+  layer: Layer,
+  assets: readonly AssetRef[],
+  fps: number,
+): { srcStart: number; srcEnd?: number } | null {
+  if (!isMediaLayer(layer)) return null
+  const asset = layer.assetId ? assets.find((a) => a.id === layer.assetId) : undefined
+  const srcStart = Math.round(layer.timeOffset ?? 0)
+  if (!asset || !(asset.durationSec && asset.durationSec > 0) || layer.media?.loop === true) {
+    return { srcStart }
+  }
+  const frames = mediaNaturalFrames(asset.durationSec, fps, mediaRate(layer))
+  return { srcStart, srcEnd: srcStart + frames - 1 }
 }
 
 /**
@@ -230,10 +257,19 @@ export interface ClipRow {
  * rows 는 레이어 패널이 쓰는 것과 같은 계산 결과여야 한다(ui/layers/layerTree.ts).
  * 여기서 다시 접힘과 순서를 계산하면 두 패널이 곧 어긋난다.
  */
-export function buildClipRows(rows: readonly LayerRow[], durationFrames: number): ClipRow[] {
+export function buildClipRows(
+  rows: readonly LayerRow[],
+  durationFrames: number,
+  media?: { assets: readonly AssetRef[]; fps: number },
+): ClipRow[] {
   return rows.map((row) => {
     const layer = row.layer
     const range = layerRange(layer, durationFrames)
+    const bounds = media ? mediaBounds(layer, media.assets, media.fps) : null
+    const asset =
+      bounds && layer.assetId ? media?.assets.find((a) => a.id === layer.assetId) : undefined
+    // 소리 트랙이 없다고 확인된 영상에는 파형이 없다.
+    const hasSound = asset && (asset.kind === 'audio' || asset.hasAudio === true)
     const frames = new Set<number>()
     for (const track of layer.tracks) {
       // 키가 하나뿐인 트랙은 시간에 따라 변하지 않는다. 점을 찍으면 거짓말이 된다.
@@ -256,6 +292,17 @@ export function buildClipRows(rows: readonly LayerRow[], durationFrames: number)
       outFade:
         typeof layer.outFade === 'number' && layer.outFade > 0 ? Math.round(layer.outFade) : 0,
       keyFrames: [...frames].sort((a, b) => a - b),
+      ...(bounds ? bounds : {}),
+      ...(hasSound && asset
+        ? {
+            wave: {
+              assetId: asset.id,
+              rate: mediaRate(layer),
+              loop: layer.media?.loop === true,
+              muted: layer.media?.muted === true,
+            },
+          }
+        : {}),
     }
   })
 }
@@ -665,7 +712,7 @@ export function hitTestClip(
  */
 export function resolveClipDrag(
   part: ClipPart,
-  items: readonly { layerId: string; start: number; end: number }[],
+  items: readonly { layerId: string; start: number; end: number; srcStart?: number; srcEnd?: number }[],
   delta: number,
   lastFrame: number,
 ): { layerId: string; inFrame: number; outFrame: number }[] {
@@ -683,7 +730,8 @@ export function resolveClipDrag(
     return items.map((i) => ({
       layerId: i.layerId,
       // 시작이 끝을 넘지 않게 묶는다. 한 프레임짜리 구간까지는 허용한다.
-      inFrame: clip(i.start + delta, 0, i.end),
+      // 영상 / 소리는 원본의 첫 프레임보다 앞으로 늘릴 수 없다.
+      inFrame: clip(i.start + delta, Math.min(i.end, Math.max(0, i.srcStart ?? 0)), i.end),
       outFrame: i.end,
     }))
   }
@@ -691,7 +739,8 @@ export function resolveClipDrag(
   return items.map((i) => ({
     layerId: i.layerId,
     inFrame: i.start,
-    outFrame: clip(i.end + delta, i.start, lastFrame),
+    // 영상 / 소리는 원본의 마지막 프레임보다 뒤로 늘릴 수 없다.
+    outFrame: clip(i.end + delta, i.start, Math.max(i.start, Math.min(lastFrame, i.srcEnd ?? lastFrame))),
   }))
 }
 
@@ -719,6 +768,8 @@ export interface TimelineDrawOptions {
   hoveredLayerId: string | null
   /** 레이어 패널에서 끌어오는 중일 때 놓일 자리. 없으면 null 이다. */
   drop: { layerId: string; start: number; end: number } | null
+  /** 소리의 봉우리 값. 아직 준비되지 않았으면 null 을 돌려준다. */
+  waveformOf?: (assetId: string) => { peaks: Float32Array; perSec: number; durationSec: number } | null
   loopMode: LoopMode
   /**
    * 세로 스크롤 오프셋 (CSS px).
@@ -867,6 +918,51 @@ function drawClipRow(
       ctx.fill()
       ctx.restore()
     }
+    /*
+     * 파형. 막대 한가운데를 축으로 위아래로 선다.
+     *
+     * 화면 1px 마다 그 자리의 원본 시각을 구해 봉우리 하나를 읽는다. 축소해서 1px 가
+     * 여러 칸을 덮으면 그 안의 최댓값을 쓴다. 평균을 쓰면 드럼 같은 짧은 소리가 사라진다.
+     */
+    const wave = row.wave && o.waveformOf ? o.waveformOf(row.wave.assetId) : null
+    if (row.wave && wave && wave.peaks.length > 0 && bar.h > 8) {
+      const fps = o.fps > 0 ? o.fps : 25
+      const secPerPx = (1 / Math.max(1e-6, geo.axis.pxPerFrame) / fps) * row.wave.rate
+      const src0 = row.srcStart ?? 0
+      const mid = bar.y + bar.h / 2
+      const amp = (bar.h - 6) / 2
+      ctx.save()
+      barPath(ctx, x0, bar.y, w, bar.h, 3)
+      ctx.clip()
+      ctx.strokeStyle = theme.accent
+      ctx.globalAlpha = (row.visible ? 1 : 0.4) * (row.wave.muted ? 0.25 : 0.6)
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      const from = Math.max(0, Math.floor(x0))
+      const to = Math.min(width, Math.ceil(x1))
+      for (let px = from; px < to; px += 1) {
+        let t = ((xToFrame(px, geo.axis) - src0) / fps) * row.wave.rate
+        if (t < 0) continue
+        if (t >= wave.durationSec) {
+          if (!row.wave.loop || !(wave.durationSec > 0)) break
+          t %= wave.durationSec
+        }
+        const i0 = Math.floor(t * wave.perSec)
+        const i1 = Math.min(wave.peaks.length - 1, Math.floor((t + secPerPx) * wave.perSec))
+        let peak = 0
+        for (let i = i0; i <= i1; i += 1) {
+          const v = wave.peaks[i] ?? 0
+          if (v > peak) peak = v
+        }
+        const h = Math.max(0.5, peak * amp)
+        ctx.moveTo(px + 0.5, mid - h)
+        ctx.lineTo(px + 0.5, mid + h)
+      }
+      ctx.stroke()
+      ctx.restore()
+      ctx.globalAlpha = row.visible ? 1 : 0.4
+    }
+
     if (row.inFade > 0) fadeShade(row.start, row.start + row.inFade, true)
     if (row.outFade > 0) fadeShade(row.end + 1 - row.outFade, row.end + 1, false)
 
@@ -1130,19 +1226,37 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, o: TimelineDrawOptio
     ctx.fillText(label, x + 3, 9)
   }
 
+  // 반복 구간 표시. 눈금자 아래쪽에 얇은 띠와 양끝 브래킷을 둔다.
+  const loopY = rulerH - 3.5
+  const loopX0 = Math.max(0, frameToX(0, axis))
+  const loopX1 = Math.min(width, endX)
+  const loopLabel = LOOP_LABELS[o.loopMode]
+  const loopCx = (loopX0 + loopX1) / 2
+  /*
+   * 반복 이름은 프레임 번호와 같은 줄 한가운데에 놓인다. 그 자리와 겹치는 번호는
+   * 그리지 않는다. 둘을 겹쳐 그리면 뭉개지고, 번호를 반만 가리면 다른 숫자로 읽힌다.
+   */
+  let loopLabelHalf = 0
+  if (loopX1 - loopX0 > 120) {
+    ctx.font = `600 9px ${theme.fontUi}`
+    loopLabelHalf = ctx.measureText(loopLabel).width / 2 + 4
+  }
+
   ctx.font = `10px ${theme.fontMono}`
   ctx.fillStyle = theme.textFaint
   for (let f = firstGrid; f <= duration; f += labelStep) {
     const x = frameToX(f, axis)
     if (x < -20) continue
     if (x > width + 20) break
-    ctx.fillText(String(f), x + 3, rulerH - 9)
+    const text = String(f)
+    if (loopLabelHalf > 0) {
+      const left = x + 3
+      const right = left + ctx.measureText(text).width
+      if (right > loopCx - loopLabelHalf && left < loopCx + loopLabelHalf) continue
+    }
+    ctx.fillText(text, x + 3, rulerH - 9)
   }
 
-  // 반복 구간 표시. 눈금자 아래쪽에 얇은 띠와 양끝 브래킷을 둔다.
-  const loopY = rulerH - 3.5
-  const loopX0 = Math.max(0, frameToX(0, axis))
-  const loopX1 = Math.min(width, endX)
   if (loopX1 > loopX0) {
     ctx.strokeStyle = theme.accent
     ctx.lineWidth = 2
@@ -1150,11 +1264,11 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, o: TimelineDrawOptio
     line(ctx, loopX0 + 1, loopY - 4, loopX0 + 1, loopY + 2)
     line(ctx, loopX1 - 1, loopY - 4, loopX1 - 1, loopY + 2)
     ctx.lineWidth = 1
-    if (loopX1 - loopX0 > 120) {
+    if (loopLabelHalf > 0) {
       ctx.font = `600 9px ${theme.fontUi}`
       ctx.fillStyle = theme.accent
       ctx.textAlign = 'center'
-      ctx.fillText(LOOP_LABELS[o.loopMode], (loopX0 + loopX1) / 2, rulerH - 9)
+      ctx.fillText(loopLabel, loopCx, rulerH - 9)
       ctx.textAlign = 'left'
     }
   }

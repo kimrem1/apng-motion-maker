@@ -14,7 +14,9 @@ import type { GifencPalette } from 'gifenc'
 
 import type { AssetTable, LoopSpec, MotionProject } from '@/core/types.ts'
 import type { Renderer } from '@/core/renderer/index.ts'
+import type { ExportMediaFrames } from '@/media/exportFrames.ts'
 import { parseHexColor } from '@/core/color.ts'
+import { hasMediaLayers } from '@/core/media.ts'
 import { exportFrameIndices, frameToSec } from '@/core/time.ts'
 import { ApngStreamEncoder, encodeApng } from '@/export/apng/encoder.ts'
 import {
@@ -32,7 +34,13 @@ import { yieldToHost } from '@/export/yield.ts'
 // 공개 타입
 // ---------------------------------------------------------------------------
 
-export type ExportFormat = 'apng' | 'gif' | 'webp' | 'png-sequence'
+export type ExportFormat = 'apng' | 'gif' | 'webp' | 'mp4' | 'png-sequence'
+
+/**
+ * 파일은 나왔지만 요청과 다르게 처리된 부분. 결과 화면이 그대로 보여 준다.
+ * WebP 의 것에 영상 쪽 것을 더했다.
+ */
+export type ExportWarning = WebpWarning | { code: 'audio-dropped'; message: string }
 
 /**
  * 결과 파일 자체를 돌리는 각도. 시계 방향이고 90 의 배수만 있다.
@@ -163,7 +171,7 @@ export interface ExportOutput {
   mime: string
   /** 점 없는 확장자 */
   extension: string
-  warnings?: WebpWarning[]
+  warnings?: ExportWarning[]
 }
 
 /** 렌더 구간이 전체 진행률에서 차지하는 비중. */
@@ -365,7 +373,8 @@ export function resolveMatte(doc: MotionProject, settings: ExportSettings): Rgb2
    * 효과도 없는 죽은 컨트롤이었다. 정책이 두 곳에 있으면서 조건이 서로 달랐다
    * (ui/export/ExportDialog.tsx 는 APNG 만 잠근다).
    */
-  if (settings.format === 'apng' || settings.transparent) return null
+  // MP4 는 알파를 담지 못한다. 토글이 켜져 있어도 언제나 눕힌다.
+  if (settings.format !== 'mp4' && (settings.format === 'apng' || settings.transparent)) return null
   const [r, g, b] = parseHexColor(doc.canvas.background.matteColor)
   return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)]
 }
@@ -568,6 +577,17 @@ export async function renderFrameSink(args: RenderSinkArgs): Promise<void> {
   const gl = renderer.gl
   const total = frames.length
 
+  /*
+   * 영상 레이어가 있으면 프레임마다 정확한 그림을 따로 디코드해 댄다
+   * (media/exportFrames.ts). 영상이 없는 문서는 이 모듈을 아예 불러오지 않는다.
+   */
+  const source = renderPointOf(doc, frames[0] ?? 0).doc
+  let media: ExportMediaFrames | null = null
+  if (source.layers.some((l) => l.type === 'video' && l.visible)) {
+    const mod = await import('@/media/exportFrames.ts')
+    media = new mod.ExportMediaFrames()
+  }
+
   const pooled = renderer.targets.acquire(width, height, 'rgba8')
   const scratch = new Uint8Array(width * height * 4)
   // 렌더 타깃 서술자도 루프 밖에서 한 번만 만든다.
@@ -582,6 +602,13 @@ export async function renderFrameSink(args: RenderSinkArgs): Promise<void> {
 
       // fps 를 낮춘 내보내기면 원본 문서의 해당 프레임을 그린다 (renderPointOf).
       const point = renderPointOf(doc, frame)
+      if (media) {
+        const at = Math.floor(point.sec * point.doc.timeline.fps)
+        const apply = await media.prepare(point.doc, at)
+        throwIfAborted(signal)
+        // 올리기와 그리기 사이에 await 를 두지 않는다. 미리보기가 같은 렌더러에 자기 프레임을 올린다.
+        apply(renderer)
+      }
       renderer.renderFrame(point.doc, point.sec, target, assets)
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, pooled.fbo)
@@ -601,6 +628,7 @@ export async function renderFrameSink(args: RenderSinkArgs): Promise<void> {
     // 프리뷰가 다시 기본 프레임버퍼에 그리도록 되돌린다.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     renderer.targets.release(pooled)
+    media?.dispose()
   }
 }
 
@@ -742,7 +770,12 @@ export function outputSize(settings: ExportSettings): { width: number; height: n
 /** 이 설정으로 실제 인코딩될 프레임 인덱스. UI 의 프레임 수 표시도 이걸 쓴다. */
 export function exportFrames(doc: MotionProject): number[] {
   const { durationFrames, loop } = doc.timeline
-  return exportFrameIndices(durationFrames, loop.mode, loop.dedupeBoundaryFrame)
+  /*
+   * 영상이나 소리가 든 문서는 왕복하지 않는다. 미리보기(useRenderer)와 같은 규칙이다.
+   * 그대로 두면 미리보기는 앞으로만 도는데 파일에서는 영상이 거꾸로 되감긴다.
+   */
+  const mode = loop.mode === 'pingPong' && hasMediaLayers(doc) ? 'loop' : loop.mode
+  return exportFrameIndices(durationFrames, mode, loop.dedupeBoundaryFrame)
 }
 
 export async function runExport(args: RunExportArgs): Promise<ExportOutput> {
@@ -750,6 +783,11 @@ export async function runExport(args: RunExportArgs): Promise<ExportOutput> {
 
   if (settings.format === 'png-sequence') {
     throw new Error('PNG 시퀀스 내보내기는 아직 준비되지 않았습니다. APNG 나 GIF 를 골라 주세요.')
+  }
+  // 영상 파일은 길이 전체를 다른 방식으로 인코딩한다. 쓸 때만 불러온다.
+  if (settings.format === 'mp4') {
+    const { exportMp4 } = await import('@/export/mp4/exportMp4.ts')
+    return exportMp4(args)
   }
 
   const width = Math.max(1, Math.round(settings.width))

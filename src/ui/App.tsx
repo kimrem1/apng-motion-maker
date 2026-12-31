@@ -20,13 +20,11 @@ import { useImageDrop } from '@/imageprep/useImageDrop.ts'
 import { startAutosave } from '@/state/persistence.ts'
 import { collectBundle, openProjectFromFile, restoreBundle, saveProjectToFile, suggestProjectName } from '@/project/io.ts'
 import { PreviewCanvas } from '@/ui/canvas/PreviewCanvas.tsx'
-import { TransportBar } from '@/ui/canvas/TransportBar.tsx'
 import { ExportDialog } from '@/ui/export/ExportDialog.tsx'
 import { Inspector } from '@/ui/inspector/Inspector.tsx'
 import { ErrorBoundary } from '@/ui/shell/ErrorBoundary.tsx'
 import { LeftDock } from '@/ui/shell/LeftDock.tsx'
 import { RecoveryBanner } from '@/ui/shell/RecoveryBanner.tsx'
-import { StatusBar } from '@/ui/shell/StatusBar.tsx'
 import { Toolbar } from '@/ui/shell/Toolbar.tsx'
 import { CommandPalette } from '@/ui/shortcuts/CommandPalette.tsx'
 import { ShortcutHelp } from '@/ui/shortcuts/ShortcutHelp.tsx'
@@ -43,8 +41,10 @@ import './app.css'
 function EmptyStage() {
   return (
     <div className="mm-empty">
-      <p className="mm-empty-title">이미지를 끌어다 놓으세요</p>
-      <p className="mm-empty-sub">Ctrl+V 로 붙여넣거나 왼쪽 [이미지 추가] 버튼을 눌러도 됩니다.</p>
+      <p className="mm-empty-title">이미지나 영상을 끌어다 놓으세요</p>
+      <p className="mm-empty-sub">
+        소리 파일도 됩니다. 아래 타임라인의 [미디어] 버튼을 누르거나, 이미지는 Ctrl+V 로 붙여넣어도 됩니다.
+      </p>
     </div>
   )
 }
@@ -194,7 +194,7 @@ function ProShell() {
 
   return (
     <>
-      {/* 좌측 열은 이미지(레이어)가 위, 모션 프리셋이 아래다. 사이의 손잡이로 높이를 나눈다. */}
+      {/* 좌측 열은 만들기 도구다. 레이어 목록은 아래 타임라인의 머리 열에 있다. */}
       <LeftDock />
 
       <main ref={stageRef} className="mm-stage mm-app-stage" id="mm-main" aria-label="미리보기">
@@ -203,7 +203,6 @@ function ProShell() {
         </div>
 
         <RecoveryBanner />
-        <TransportBar />
 
         {/*
           도크 밖(여기)에 두는 이유: Timeline 은 그래프 에디터나 빈 화면으로 바뀌어도
@@ -239,7 +238,6 @@ function ProShell() {
       </main>
 
       <Inspector />
-      <StatusBar />
     </>
   )
 }

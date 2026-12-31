@@ -1,5 +1,11 @@
 /**
- * 재생 컨트롤.
+ * 재생 컨트롤과 문서의 시간 설정.
+ *
+ * 예전에는 미리보기 아래의 한 줄(재생 바)이었다. 지금은 둘로 나뉘어 쓰인다.
+ *   PlayControls  재생 버튼과 시계. 타임라인과 그래프 에디터의 도구줄 맨 앞에 든다.
+ *   TimingFields  속도와 길이. 상단 바의 문서 설정(DocSettings.tsx)에 든다.
+ * 자주 누르는 것(재생)은 시간축 옆에, 한 번 정하면 그만인 것(속도, 길이)은 문서
+ * 설정으로 보낸 것이다. 그만큼 미리보기가 한 줄 높아진다.
  *
  * 아이콘은 인라인 SVG 다. 아이콘 라이브러리를 넣지 않는다(의존성 0 유지).
  * 현재 프레임 표시는 UI 스토어를 읽는다. 재생 중 이 값은 useRenderer 가
@@ -8,7 +14,7 @@
 
 import { useRef, useState, type ReactNode } from 'react'
 
-import { FPS_CHOICES, FRAMES_MAX, type LoopMode } from '@/core/types.ts'
+import { FPS_CHOICES, FRAMES_MAX } from '@/core/types.ts'
 import { frameToSec, isGifExactFps } from '@/core/time.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { useUiStore } from '@/state/ui.ts'
@@ -16,23 +22,13 @@ import { useUiStore } from '@/state/ui.ts'
 /** GIF 로 정확히 표현되지 않는 fps 안내 문구. */
 const GIF_INEXACT_HINT = '움직임이 아주 살짝 덜 부드러워집니다'
 
-const LOOP_LABELS: Record<LoopMode, string> = {
-  once: '한 번만',
-  loop: '반복',
-  pingPong: '왕복',
-  loopWithHold: '반복 + 끝에서 멈춤',
-}
-
-const LOOP_ORDER: LoopMode[] = ['loop', 'pingPong', 'once', 'loopWithHold']
-
 const TRANSPORT_CSS = `
 .transport {
-  display: flex;
+  display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: var(--sp-4);
-  padding: var(--sp-2) var(--sp-4);
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  gap: var(--sp-3);
+  margin-right: var(--sp-1);
 }
 
 .transport__play {
@@ -40,8 +36,8 @@ const TRANSPORT_CSS = `
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
@@ -71,9 +67,8 @@ const TRANSPORT_CSS = `
 
 .transport__fields {
   display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  margin-left: auto;
+  flex-direction: column;
+  gap: var(--sp-3);
 }
 
 .transport__field {
@@ -82,23 +77,33 @@ const TRANSPORT_CSS = `
   gap: var(--sp-2);
 }
 
+/* 이름 칸의 폭을 맞춰 입력 칸의 왼쪽 끝이 한 줄로 선다. */
+.transport__field > .mm-field-label:first-child {
+  flex: none;
+  width: 44px;
+}
+
 .transport__field .mm-field-label {
   white-space: nowrap;
 }
 
 .transport__select {
+  flex: 1;
   width: auto;
   min-width: 88px;
 }
 
 .transport__frames {
-  width: 76px;
+  flex: 1;
+  width: auto;
+  min-width: 60px;
 }
 
-.transport__gifmark {
+.transport__gifnote {
+  margin: calc(var(--sp-1) * -1) 0 0 calc(44px + var(--sp-2));
   color: var(--warn);
   font-size: var(--fs-xs);
-  cursor: help;
+  line-height: 1.5;
 }
 
 .transport__pin {
@@ -225,29 +230,19 @@ function formatClock(sec: number): string {
   return `${pad(m)}:${pad(s)}.${pad(c)}`
 }
 
-export function TransportBar(): ReactNode {
+/** 재생 버튼과 시계. 도구줄 맨 앞에 든다. */
+export function PlayControls(): ReactNode {
   const fps = useDocumentStore((s) => s.doc.timeline.fps)
   const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
-  const durationPinned = useDocumentStore((s) => s.doc.timeline.durationPinned === true)
-  // 컷이 여러 개인 문서의 길이는 컷 길이의 합이다. 여기서 따로 바꾸면 컷과 어긋나고,
-  // 다음에 컷을 만질 때 말없이 합계로 되돌아간다.
-  const cutCount = useDocumentStore((s) => s.doc.cuts?.length ?? 0)
-  const loopMode = useDocumentStore((s) => s.doc.timeline.loop.mode)
-  const setFps = useDocumentStore((s) => s.setFps)
-  const setDurationFrames = useDocumentStore((s) => s.setDurationFrames)
-  const setDurationPinned = useDocumentStore((s) => s.setDurationPinned)
-  const setLoopMode = useDocumentStore((s) => s.setLoopMode)
-
   const playing = useUiStore((s) => s.playing)
   const togglePlaying = useUiStore((s) => s.togglePlaying)
   const frame = useUiStore((s) => s.playheadFrame)
 
   const currentSec = frameToSec(frame, fps)
   const totalSec = frameToSec(durationFrames, fps)
-  const gifExact = isGifExactFps(fps)
 
   return (
-    <div className="transport">
+    <span className="transport">
       <style href="mm-transport-bar" precedence="default">
         {TRANSPORT_CSS}
       </style>
@@ -266,77 +261,78 @@ export function TransportBar(): ReactNode {
         {formatClock(currentSec)}
         <span className="transport__time-total"> / {formatClock(totalSec)}</span>
       </span>
+    </span>
+  )
+}
 
-      <div className="transport__fields">
-        <label className="transport__field">
-          <span className="mm-field-label">속도</span>
-          <select
-            className="mm-select transport__select"
-            value={fps}
-            onChange={(e) => setFps(Number(e.target.value))}
-          >
-            {FPS_CHOICES.map((choice) => (
-              <option key={choice} value={choice}>
-                {choice} fps{isGifExactFps(choice) ? '' : ' *'}
-              </option>
-            ))}
-          </select>
-        </label>
+/** 속도(fps)와 길이. 문서 설정 안에 세로로 쌓인다. 반복은 그 아래 따로 있다. */
+export function TimingFields(): ReactNode {
+  const fps = useDocumentStore((s) => s.doc.timeline.fps)
+  const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
+  const durationPinned = useDocumentStore((s) => s.doc.timeline.durationPinned === true)
+  // 컷이 여러 개인 문서의 길이는 컷 길이의 합이다. 여기서 따로 바꾸면 컷과 어긋나고,
+  // 다음에 컷을 만질 때 말없이 합계로 되돌아간다.
+  const cutCount = useDocumentStore((s) => s.doc.cuts?.length ?? 0)
+  const setFps = useDocumentStore((s) => s.setFps)
+  const setDurationFrames = useDocumentStore((s) => s.setDurationFrames)
+  const setDurationPinned = useDocumentStore((s) => s.setDurationPinned)
 
-        {/* GIF 는 1/100초 격자라 24 / 30 fps 는 정확히 표현되지 않는다. */}
-        {!gifExact && (
-          <span className="transport__gifmark" title={GIF_INEXACT_HINT} aria-hidden="true">
-            *
-          </span>
-        )}
-        {!gifExact && <span className="mm-visually-hidden">GIF: {GIF_INEXACT_HINT}</span>}
+  const gifExact = isGifExactFps(fps)
 
-        <label className="transport__field">
-          <span className="mm-field-label">길이</span>
-          <DurationInput
-            value={durationFrames}
-            onCommit={setDurationFrames}
-            lockedReason={
-              cutCount > 1 ? '컷이 여러 개면 전체 길이는 컷 길이의 합입니다. 컷 패널에서 바꾸세요.' : undefined
-            }
-          />
-          <span className="mm-field-label">프레임</span>
-          {/*
-            길이 고정. 길이를 직접 입력하면 자동으로 잠긴다. 잠긴 동안 모션/도형의
-            속도 노브는 전체 길이 대신 그 안에서의 빠르기를 바꾼다. 상태가 보이지
-            않으면 "속도를 올렸는데 길이가 그대로다" 가 고장으로 읽힌다.
-          */}
-          <button
-            type="button"
-            className={durationPinned ? 'transport__pin is-on' : 'transport__pin'}
-            aria-pressed={durationPinned}
-            aria-label={durationPinned ? '길이 고정 해제' : '길이 고정'}
-            title={
-              durationPinned
-                ? '길이 고정 중. 모션 속도는 이 길이 안에서 빠르기만 바꿉니다. 누르면 풉니다.'
-                : '길이 고정. 켜면 모션 속도가 전체 길이를 바꾸지 못합니다. 길이를 직접 입력해도 켜집니다.'
-            }
-            onClick={() => setDurationPinned(!durationPinned)}
-          >
-            <LockIcon locked={durationPinned} />
-          </button>
-        </label>
+  return (
+    <div className="transport__fields">
+      <style href="mm-transport-bar" precedence="default">
+        {TRANSPORT_CSS}
+      </style>
 
-        <label className="transport__field">
-          <span className="mm-field-label">반복</span>
-          <select
-            className="mm-select transport__select"
-            value={loopMode}
-            onChange={(e) => setLoopMode(e.target.value as LoopMode)}
-          >
-            {LOOP_ORDER.map((mode) => (
-              <option key={mode} value={mode}>
-                {LOOP_LABELS[mode]}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      <label className="transport__field">
+        <span className="mm-field-label">속도</span>
+        <select
+          className="mm-select transport__select"
+          value={fps}
+          onChange={(e) => setFps(Number(e.target.value))}
+        >
+          {FPS_CHOICES.map((choice) => (
+            <option key={choice} value={choice}>
+              {choice} fps{isGifExactFps(choice) ? '' : ' *'}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {/* GIF 는 1/100초 격자라 24 / 30 fps 는 정확히 표현되지 않는다. */}
+      {!gifExact && <p className="transport__gifnote">* GIF 로 내보내면 {GIF_INEXACT_HINT}.</p>}
+
+      <label className="transport__field">
+        <span className="mm-field-label">길이</span>
+        <DurationInput
+          value={durationFrames}
+          onCommit={setDurationFrames}
+          lockedReason={
+            cutCount > 1 ? '컷이 여러 개면 전체 길이는 컷 길이의 합입니다. 컷 패널에서 바꾸세요.' : undefined
+          }
+        />
+        <span className="mm-field-label">프레임</span>
+        {/*
+          길이 고정. 길이를 직접 입력하면 자동으로 잠긴다. 잠긴 동안 모션/도형의
+          속도 노브는 전체 길이 대신 그 안에서의 빠르기를 바꾼다. 상태가 보이지
+          않으면 "속도를 올렸는데 길이가 그대로다" 가 고장으로 읽힌다.
+        */}
+        <button
+          type="button"
+          className={durationPinned ? 'transport__pin is-on' : 'transport__pin'}
+          aria-pressed={durationPinned}
+          aria-label={durationPinned ? '길이 고정 해제' : '길이 고정'}
+          title={
+            durationPinned
+              ? '길이 고정 중. 모션 속도는 이 길이 안에서 빠르기만 바꿉니다. 누르면 풉니다.'
+              : '길이 고정. 켜면 모션 속도가 전체 길이를 바꾸지 못합니다. 길이를 직접 입력해도 켜집니다.'
+          }
+          onClick={() => setDurationPinned(!durationPinned)}
+        >
+          <LockIcon locked={durationPinned} />
+        </button>
+      </label>
     </div>
   )
 }

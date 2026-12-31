@@ -33,6 +33,7 @@ import {
   makeEffect,
   num,
   resolveSpan,
+  spanCeil,
 } from './shared.ts'
 import { axisSeed, makeModifier, snapToHold } from './shake.ts'
 
@@ -103,7 +104,7 @@ const boilHand: MotionPreset = {
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 3)), 2, 6)
     const raw = resolveSpan(ctx, 600)
-    const span = snapToHold(raw, hold)
+    const span = snapToHold(raw, hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const px = clamp(num(ctx.params, 'amount', 1.5) * gain, 0.1, 10)
     // 그림 장수가 곧 노이즈 반지름이다. 크면 이웃한 컷끼리 더 크게 달라진다.
@@ -175,7 +176,7 @@ const boilEdge: MotionPreset = {
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 3)), 2, 6)
     const raw = resolveSpan(ctx, 600)
-    const span = snapToHold(raw, hold)
+    const span = snapToHold(raw, hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const px = clamp(num(ctx.params, 'amount', 2) * gain, 0.1, 12)
 
@@ -237,7 +238,7 @@ const boilPaper: MotionPreset = {
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 3)), 2, 6)
     const raw = resolveSpan(ctx, 800)
-    const span = snapToHold(raw, hold)
+    const span = snapToHold(raw, hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const px = clamp(num(ctx.params, 'amount', 1) * gain, 0.1, 8)
 
@@ -328,7 +329,7 @@ const boilFine: MotionPreset = {
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 2)), 1, 4)
     const raw = resolveSpan(ctx, 600)
-    const span = snapToHold(raw, hold)
+    const span = snapToHold(raw, hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
 
     /*
@@ -414,7 +415,7 @@ const boilStep: MotionPreset = {
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 2)), 2, 6)
     const raw = resolveSpan(ctx, 500)
-    const span = snapToHold(raw, hold)
+    const span = snapToHold(raw, hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const px = clamp(num(ctx.params, 'shift', 1) * gain, 0.1, 10)
     const deg = clamp(num(ctx.params, 'tilt', 0.3) * gain, 0, 6)

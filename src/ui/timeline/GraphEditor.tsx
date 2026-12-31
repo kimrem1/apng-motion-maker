@@ -44,6 +44,7 @@ import { CHIP_PRESETS } from '@/easing/presets.ts'
 import { getTrack, useDocumentStore } from '@/state/document.ts'
 import { useTimelineUiStore, type GraphTab } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
+import { PlayControls } from '@/ui/canvas/TransportBar.tsx'
 import {
   PROP_LABELS,
   drawControlArm,
@@ -881,6 +882,8 @@ export function GraphEditor({ layerId: layerIdProp, prop: propProp }: GraphEdito
       </style>
 
       <div className="ge__head">
+        {/* 그래프 에디터가 타임라인 자리를 통째로 차지하므로 재생 버튼도 여기 따로 둔다. */}
+        <PlayControls />
         {renderTabs()}
         <span className="ge__target">
           대상: <b>{targetLabel}</b>

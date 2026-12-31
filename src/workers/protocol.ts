@@ -182,11 +182,13 @@ function readOptional(settings: ExportSettings, key: string): unknown {
 export function buildEncodeRequest(args: BuildRequestArgs): EncodeJobRequest {
   const { jobId, doc, settings, frames, width, height } = args
 
-  // ExportSettings 가 'webp' 를 아직 모를 수 있어 한 단계 넓혀서 본다.
-  // 'webp' 가 정식 ExportFormat 이 되면 이 캐스트만 지우면 된다.
-  const format = settings.format as ExportFormat | 'webp'
+  const format: ExportFormat = settings.format
   if (format === 'png-sequence') {
     throw new UnsupportedFormatError('PNG 시퀀스', 'APNG 나 GIF 를 골라 주세요.')
+  }
+  // MP4 는 워커를 거치지 않는다. 브라우저의 인코더가 직접 만든다 (export/mp4/exportMp4.ts).
+  if (format === 'mp4') {
+    throw new UnsupportedFormatError('MP4', '영상 파일은 워커 인코딩 대상이 아닙니다.')
   }
 
   const { fps, loop } = doc.timeline

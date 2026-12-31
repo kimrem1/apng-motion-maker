@@ -47,7 +47,7 @@ import { KENBURNS_PRESETS } from './kenburns.ts'
 import { SHAKE_PRESETS, snapToHold } from './shake.ts'
 import { BOIL_PRESETS } from './boil.ts'
 import { GLITCH_PRESETS } from './glitch.ts'
-import { clamp, clamp01, emitDuration, loopFor, num, resolveSpan, type ParamBag } from './shared.ts'
+import { clamp, clamp01, emitDuration, loopFor, num, resolveSpan, spanCeil, type ParamBag } from './shared.ts'
 
 // ---------------------------------------------------------------------------
 // 부품 조회
@@ -302,7 +302,7 @@ function buildCombo(def: ComboDef): MotionPreset {
     params: [MIX_PARAM],
     emit(ctx: EmitContext): PresetEmission {
       // 부품 전부가 같은 길이를 쓰도록 홀드 배수에 미리 올린다.
-      const span = snapToHold(resolveSpan(ctx, def.defaultDurationMs), partHoldLcm(def.parts))
+      const span = snapToHold(resolveSpan(ctx, def.defaultDurationMs), partHoldLcm(def.parts), spanCeil(ctx))
       const mix = clamp(num(ctx.params, 'mix', 100), 0, 150) / 100
 
       // prop 이 겹치면 앞 부품이 이긴다. 기준 부품의 움직임이 보조에 덮이면
@@ -350,6 +350,9 @@ function buildCombo(def: ComboDef): MotionPreset {
           params: resolveLocalParams(partPreset, part.params ?? {}),
           seed: ctx.seed,
           layerCount: ctx.layerCount ?? 1,
+          // 길이를 못박은 긴 문서에서는 한 주기가 120 프레임을 넘는다. 천장을 물려주지
+          // 않으면 부품의 키가 120 에서 끊겨 뒤쪽이 멈춘다.
+          ...(ctx.spanMax !== undefined ? { spanMax: ctx.spanMax } : {}),
         })
 
         for (const t of sub.tracks) {

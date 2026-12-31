@@ -122,6 +122,44 @@ export function createImageLayer(asset: AssetRef, z: number): Layer {
 }
 
 /**
+ * 영상 레이어.
+ *
+ * 이미지 레이어와 똑같이 합성된다. 다른 점은 셋이다.
+ *   - 맞춤이 '담기' 다. 캔버스와 비율이 다른 영상을 넣었을 때 잘리지 않는다.
+ *     그림은 '원본 크기' 가 기본인데, 영상은 캔버스보다 큰 경우가 흔해서 그 기본이면
+ *     넣자마자 가운데만 보인다.
+ *   - 구간과 시계를 처음부터 갖는다. 소스의 0초가 at 프레임에 놓인다 (core/clock.ts).
+ *   - 소리 설정(media)을 갖는다.
+ */
+export function createVideoLayer(asset: AssetRef, z: number, at: number, frames: number): Layer {
+  const base = createImageLayer(asset, z)
+  return {
+    ...base,
+    type: 'video',
+    fit: 'contain',
+    inFrame: at,
+    outFrame: at + Math.max(1, frames) - 1,
+    ...(at !== 0 ? { timeOffset: at } : {}),
+    timeSpan: Math.max(1, frames),
+    media: { volume: 1 },
+  }
+}
+
+/** 소리 레이어. 아무것도 그리지 않는다. 구간과 시계는 영상과 같다. */
+export function createAudioLayer(asset: AssetRef, z: number, at: number, frames: number): Layer {
+  const base = createImageLayer(asset, z)
+  return {
+    ...base,
+    type: 'audio',
+    inFrame: at,
+    outFrame: at + Math.max(1, frames) - 1,
+    ...(at !== 0 ? { timeOffset: at } : {}),
+    timeSpan: Math.max(1, frames),
+    media: { volume: 1 },
+  }
+}
+
+/**
  * 도형 레이어.
  *
  * 이미지 레이어와 필드 순서를 맞춘다. 마이그레이션이 `shape` 를 같은 자리에 끼우므로

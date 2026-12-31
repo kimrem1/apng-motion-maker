@@ -148,7 +148,8 @@ export function ReplaceImageButton({
         }}
       />
       {error ? (
-        <p className="mm-error" role="alert">
+        // 레이어 줄 안에 그대로 두면 이름과 겹친다. 화면 아래에 띄우고 누르면 닫힌다.
+        <p className="mm-error mm-lyr-replace-error" role="alert" onClick={() => setError(null)}>
           {error}
         </p>
       ) : null}

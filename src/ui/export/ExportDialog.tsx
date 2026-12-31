@@ -41,6 +41,8 @@ import {
 } from '@/export/estimate.ts'
 import { planForTargetSize } from '@/export/targetSize.ts'
 import { isWebpSupported } from '@/export/webp/encoder.ts'
+import { isMp4Supported } from '@/export/mp4/support.ts'
+import { hasMediaLayers } from '@/core/media.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { getActiveRenderer } from '@/ui/canvas/rendererHandle.ts'
 import { NumberField, SelectField, ToggleField } from '@/ui/widgets/Field.tsx'
@@ -89,6 +91,7 @@ const FORMAT_OPTIONS: readonly {
   { value: 'apng', label: 'APNG', hint: '반투명 그대로' },
   { value: 'webp', label: 'WebP', hint: '반투명 그대로, 가장 작음' },
   { value: 'gif', label: 'GIF', hint: '어디서나 열림' },
+  { value: 'mp4', label: 'MP4', hint: '영상 파일, 소리 포함' },
 ]
 
 /**
@@ -181,6 +184,8 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   const customTouchedRef = useRef(
     (PURPOSE_BY_ID.get(DEFAULT_PURPOSE_ID) ?? EXPORT_PURPOSES[0]!).custom === true,
   )
+  /** 사용자가 용도를 직접 골랐는가. 고른 뒤에는 자동으로 바꾸지 않는다. */
+  const purposePickedRef = useRef(false)
   const [estimate, setEstimate] = useState<SizeEstimate | null>(null)
   const [estimating, setEstimating] = useState(false)
 
@@ -215,8 +220,18 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   const [lastOpen, setLastOpen] = useState(open)
   if (open !== lastOpen) {
     setLastOpen(open)
-    if (open) reset()
-    else {
+    if (open) {
+      reset()
+      /*
+       * 영상이나 소리가 든 문서는 영상 파일이 기본이다. 스티커 형식에는 소리가 담기지
+       * 않아서, 기본값 그대로 내보내면 소리가 사라진 파일이 나온다. 사용자가 용도를
+       * 직접 고른 뒤에는 건드리지 않는다.
+       */
+      if (!purposePickedRef.current) {
+        const wanted: ExportPurposeId = hasMediaLayers(doc) && isMp4Supported() ? 'video' : DEFAULT_PURPOSE_ID
+        if (wanted !== purposeId) setPurposeId(wanted)
+      }
+    } else {
       /*
        * 닫힐 때 용량 맞추기 계획도 버린다.
        *
@@ -236,6 +251,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   const cardRef = useRef<HTMLDivElement | null>(null)
 
   const webpUsable = isWebpSupported()
+  const mp4Usable = isMp4Supported()
 
   const purpose = PURPOSE_BY_ID.get(purposeId) ?? EXPORT_PURPOSES[0]!
   const isCustom = purpose.custom === true
@@ -313,6 +329,11 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   useEffect(() => {
     if (!open || busy || !ready || !hasLayers || result) return
     if (baseSettings.format === 'png-sequence') return
+    // 영상은 표본 몇 장으로 용량을 어림할 수 없다. 프레임 사이의 차이로 압축하기 때문이다.
+    if (baseSettings.format === 'mp4') {
+      setEstimate(null)
+      return
+    }
 
     let cancelled = false
     const controller = new AbortController()
@@ -525,9 +546,12 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   // 프리셋 가용성
   // -------------------------------------------------------------------------
   const purposeAvailable = (p: ExportPurpose): boolean =>
-    p.available && (p.format !== 'webp' || webpUsable)
+    p.available && (p.format !== 'webp' || webpUsable) && (p.format !== 'mp4' || mp4Usable)
 
   const purposeReason = (p: ExportPurpose): string => {
+    if (p.format === 'mp4' && !mp4Usable) {
+      return '이 브라우저에서는 영상 파일을 만들 수 없습니다. 최신 Chrome 이나 Edge 에서 열어 주세요.'
+    }
     if (p.format === 'webp' && !webpUsable) {
       return '이 브라우저에서는 WebP 를 만들 수 없습니다. "메신저로 보내기"(GIF)를 대신 고르세요.'
     }
@@ -539,6 +563,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
   // -------------------------------------------------------------------------
   const isGif = effective.format === 'gif'
   const isWebp = effective.format === 'webp'
+  const isMp4 = baseSettings.format === 'mp4'
   const gifFpsInexact = isGif && !isGifExactFps(plan ? plan.fps : doc.timeline.fps)
   const fpsTooHigh = !isCustom && !plan && doc.timeline.fps > purpose.fps
   const overBudget =
@@ -684,6 +709,7 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                               setCustom(settingsForPurpose(p, doc.canvas.w, doc.canvas.h))
                               customTouchedRef.current = true
                             }
+                            purposePickedRef.current = true
                             setPurposeId(p.id)
                           }}
                         />
@@ -721,7 +747,8 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                     <legend className="mm-field-label">파일 형식</legend>
                     <div className="mm-radio-row">
                       {FORMAT_OPTIONS.map((f) => {
-                        const blocked = f.value === 'webp' && !webpUsable
+                        const blocked =
+                          (f.value === 'webp' && !webpUsable) || (f.value === 'mp4' && !mp4Usable)
                         return (
                           <label key={f.value} className="mm-radio">
                             <input
@@ -800,6 +827,25 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                       </div>
                     ) : null}
 
+                    {/* 영상의 화질. 세 단계로 고른다. 숫자를 정밀하게 맞출 일이 없다. */}
+                    {isMp4 ? (
+                      <SelectField
+                        label="화질"
+                        value={quality >= 0.9 ? 'best' : quality >= 0.6 ? 'high' : 'small'}
+                        options={[
+                          { value: 'best', label: '가장 좋게 (파일이 큼)' },
+                          { value: 'high', label: '좋게 (권장)' },
+                          { value: 'small', label: '가볍게 (파일이 작음)' },
+                        ]}
+                        disabled={busy}
+                        ariaLabel="영상 화질"
+                        onChange={(v) => {
+                          const next = v === 'best' ? 0.95 : v === 'high' ? 0.82 : 0.5
+                          setCustom((prev) => ({ ...prev, quality: next }))
+                        }}
+                      />
+                    ) : null}
+
                     {/* WebP 는 손실 압축 강도를 직접 정한다. 무손실이면 이 값은 무시된다. */}
                     {baseSettings.format === 'webp' ? (
                       <div className="mm-field">
@@ -844,10 +890,14 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                       label={
                         baseSettings.format === 'apng'
                           ? '투명 배경 유지 (APNG 는 항상 유지)'
-                          : '투명 배경 유지'
+                          : isMp4
+                            ? '투명 배경 유지 (MP4 는 담지 못함)'
+                            : '투명 배경 유지'
                       }
-                      checked={baseSettings.format === 'apng' ? true : baseSettings.transparent}
-                      disabled={busy || baseSettings.format === 'apng'}
+                      checked={
+                        baseSettings.format === 'apng' ? true : isMp4 ? false : baseSettings.transparent
+                      }
+                      disabled={busy || baseSettings.format === 'apng' || isMp4}
                       onChange={(v) => {
                         setCustom((prev) => ({ ...prev, transparent: v }))
                       }}
@@ -921,6 +971,8 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                 용량 맞추기 바로 위에 둔다. 자동 조정이 첫 번째로 건드리는 축이
                 얼리기라서, 자동으로 켜졌을 때 어떤 값인지 여기서 보인다.
               ------------------------------------------------------------ */}
+              {isMp4 ? null : (
+              <>
               <section className="mm-section">
                 <h3 className="mm-section-title">용량 다이어트</h3>
 
@@ -1120,6 +1172,9 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                 ) : null}
               </section>
 
+              </>
+              )}
+
               <section className="mm-section">
                 <h3 className="mm-section-title">예상 결과</h3>
                 <dl className="mm-summary">
@@ -1139,7 +1194,9 @@ export function ExportDialog({ open, onClose }: ExportDialogProps) {
                   <div>
                     <dt>용량</dt>
                     <dd>
-                      {plan
+                      {isMp4
+                        ? '만들어 봐야 압니다'
+                        : plan
                         ? formatBytes(plan.estimatedBytes)
                         : estimating && !estimate
                           ? '재는 중'

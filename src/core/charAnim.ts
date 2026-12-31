@@ -15,6 +15,7 @@ import {
   type CharEase,
   type CharInMode,
   type CharOrder,
+  type CharUnit,
 } from './types.ts'
 import { PENNER } from '@/easing/penner.ts'
 
@@ -153,10 +154,58 @@ export function normalizeCharAnimSpec(
     rotate: num(raw.rotate, 0, CHAR_ANIM_LIMITS.rotate.min, CHAR_ANIM_LIMITS.rotate.max),
     scale: num(raw.scale, 1, CHAR_ANIM_LIMITS.scale.min, CHAR_ANIM_LIMITS.scale.max),
     order: ORDERS.includes(raw.order as CharOrder) ? (raw.order as CharOrder) : 'forward',
+    ...(raw.unit === 'word' || raw.unit === 'line' ? { unit: raw.unit } : {}),
     ease: CHAR_EASE_LIST.includes(raw.ease as CharEase) ? (raw.ease as CharEase) : 'back',
     jitter: num(raw.jitter, 0.15, CHAR_ANIM_LIMITS.jitter.min, CHAR_ANIM_LIMITS.jitter.max),
     seed: Math.round(num(raw.seed, 1, 0, 0xffff)),
   }
+}
+
+/**
+ * 글리프마다 "몇 번째 덩이인가" 를 매긴다.
+ *
+ * 글자 단위면 글리프의 순번 그대로다. 낱말 단위면 공백이나 줄바꿈으로 끊긴 덩이마다,
+ * 줄 단위면 글자가 든 줄마다 번호를 하나씩 준다. 공백(order < 0)은 -1 이다.
+ *
+ * 빈 줄은 번호를 쓰지 않는다. 쓰면 "두 줄이 차례로" 가 빈 줄 하나만큼 뜸을 들인다.
+ */
+export function charUnitIndexes(
+  glyphs: readonly { order: number; line: number }[],
+  unit: CharUnit | undefined,
+): { indexes: number[]; count: number } {
+  const indexes: number[] = new Array(glyphs.length).fill(-1)
+  if (unit !== 'word' && unit !== 'line') {
+    let count = 0
+    for (let i = 0; i < glyphs.length; i += 1) {
+      const order = glyphs[i]!.order
+      if (order < 0) continue
+      indexes[i] = order
+      if (order + 1 > count) count = order + 1
+    }
+    return { indexes, count }
+  }
+
+  let current = -1
+  let open = false
+  let line = -1
+  for (let i = 0; i < glyphs.length; i += 1) {
+    const g = glyphs[i]!
+    if (g.line !== line) {
+      line = g.line
+      open = false
+    }
+    if (g.order < 0) {
+      // 낱말은 공백에서 끊긴다. 줄은 공백으로 끊기지 않는다.
+      if (unit === 'word') open = false
+      continue
+    }
+    if (!open) {
+      current += 1
+      open = true
+    }
+    indexes[i] = current
+  }
+  return { indexes, count: current + 1 }
 }
 
 /** 이 등장이 실제로 무언가를 움직이는가. */

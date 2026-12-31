@@ -23,6 +23,8 @@ import { migrateProject } from '@/project/migrate.ts'
 import { bitmapToPng, restoreBundle } from '@/project/io.ts'
 
 import { assetRegistry } from './assets.ts'
+import { mediaStore } from './mediaStore.ts'
+import { isMediaAsset } from '@/core/media.ts'
 import { useDocumentStore } from './document.ts'
 
 const DB_NAME = 'motion-maker'
@@ -43,8 +45,26 @@ interface SnapshotRecord {
 
 interface AssetRecord {
   id: string
+  /** 그림의 PNG 바이트. 영상 / 소리는 비어 있고 blob 에 원본이 있다 (옛 기록은 여기에 있다). */
   bytes: Uint8Array
+  /**
+   * 영상 / 소리의 원본 파일. 바이트 배열로 풀지 않고 파일 객체 그대로 넣는다.
+   * 수백 MB 를 메모리에 올렸다 내리는 일을 브라우저에 맡긴다.
+   */
+  blob?: Blob
   at: number
+}
+
+const NO_BYTES = new Uint8Array(0)
+
+/** 기록 하나를 그림 바이트와 미디어 원본 중 맞는 쪽에 담는다. */
+function takeRecord(
+  record: AssetRecord,
+  assets: Map<string, Uint8Array>,
+  media: Map<string, Blob>,
+): void {
+  if (record.blob) media.set(record.id, record.blob)
+  else assets.set(record.id, record.bytes)
 }
 
 interface MetaRecord {
@@ -150,11 +170,54 @@ function describeError(err: unknown): string {
   return '자동저장에 실패했습니다. 프로젝트 파일로 내려받아 두세요.'
 }
 
-async function writeAssets(db: IDBPDatabase<AutosaveDB>, doc: MotionProject): Promise<void> {
+/** assets 스토어에 원본을 이미 적어 둔 영상 / 소리. id -> 그때의 파일 객체. */
+const storedMedia = new Map<string, Blob>()
+/** 적으려다 실패한 영상 / 소리. 같은 파일은 다시 시도하지 않는다. */
+const refusedMedia = new Map<string, Blob>()
+/** writeAssets 가 돈 횟수. 복구가 붙잡아 둔 원본이 DB 와 아직 같은지 가리는 데 쓴다. */
+let assetWriteRuns = 0
+
+/**
+ * @returns 영상 / 소리 원본을 적지 못했으면 그 오류. 그림과 정리는 끝까지 한다.
+ */
+async function writeAssets(db: IDBPDatabase<AutosaveDB>, doc: MotionProject): Promise<unknown> {
   const keep = new Set<string>()
+  let failed: unknown
+  assetWriteRuns += 1
 
   for (const ref of doc.assets) {
     keep.add(ref.id)
+    /*
+     * 영상과 소리는 원본 파일을 그대로 적는다. 같은 id 의 바이트는 바뀌지 않으므로
+     * 한 번만 쓴다. 저장할 때마다 수백 MB 를 다시 쓰면 자동저장이 편집을 막는다.
+     */
+    if (isMediaAsset(ref)) {
+      const blob = mediaStore.get(ref.id)
+      if (!blob) continue
+      // id 가 아니라 파일 객체로 견준다. 다른 프로젝트를 열면 같은 id 에 다른 영상이 온다.
+      if (storedMedia.get(ref.id) === blob) continue
+      // 한 번 못 적은 파일은 다시 시도하지 않는다. 편집할 때마다 같은 경고가 뜨면 안 된다.
+      if (refusedMedia.get(ref.id) === blob) continue
+      try {
+        await db.put('assets', { id: ref.id, bytes: NO_BYTES, blob, at: Date.now() })
+        storedMedia.set(ref.id, blob)
+      } catch (err) {
+        // 영상 하나가 저장 공간을 넘어도 나머지와 문서는 적는다. 끝에서 한 번 알린다.
+        refusedMedia.set(ref.id, blob)
+        failed ??= err
+        /*
+         * 같은 id 로 남아 있던 옛 파일은 지운다. 다른 프로젝트의 영상이 그 자리에
+         * 있으면 다음에 이어 열 때 이 문서에 남의 영상이 붙는다.
+         */
+        storedMedia.delete(ref.id)
+        try {
+          await db.delete('assets', ref.id)
+        } catch {
+          // 지우지 못해도 저장 자체는 계속한다.
+        }
+      }
+      continue
+    }
     const bitmap = assetRegistry.get(ref.id)
     if (!bitmap) continue
     if (encodedBitmaps.get(ref.id) === bitmap) continue
@@ -168,7 +231,9 @@ async function writeAssets(db: IDBPDatabase<AutosaveDB>, doc: MotionProject): Pr
     if (keep.has(key)) continue
     await db.delete('assets', key)
     encodedBitmaps.delete(key)
+    storedMedia.delete(key)
   }
+  return failed
 }
 
 async function trimSnapshots(db: IDBPDatabase<AutosaveDB>): Promise<void> {
@@ -285,9 +350,11 @@ async function runSave(): Promise<boolean> {
     const docAssetIds = doc.assets.map((a) => a.id)
     const membershipChanged =
       docAssetIds.length !== savedAssetIds.size || docAssetIds.some((id) => !savedAssetIds.has(id))
+    let mediaError: unknown
     if (wantAssets || membershipChanged) {
-      await writeAssets(db, doc)
+      mediaError = await writeAssets(db, doc)
       // 던지면 갱신되지 않는다. catch 가 docDirty 를 되돌려 다음 flush 에서 재시도된다.
+      // 영상 원본만 못 적은 경우에는 갱신한다. 편집할 때마다 같은 실패를 되풀이하지 않는다.
       savedAssetIds = new Set(docAssetIds)
     }
 
@@ -298,6 +365,14 @@ async function runSave(): Promise<boolean> {
     // 이 문서까지는 IndexedDB 에 있다. 앞 세션이 남긴 꼬리는 이제 낡은 것이다.
     lastSavedDoc = doc
     clearTail()
+    if (mediaError !== undefined) {
+      // 문서는 적었다. 영상 원본이 빠졌다는 것만 알린다.
+      report(
+        '영상이나 소리 파일이 커서 자동저장에 담지 못했습니다. 편집 내용은 저장됐지만, 이어 열 때 그 파일은 다시 넣어야 합니다. 프로젝트 파일로 저장해 두세요.',
+        mediaError,
+      )
+      return false
+    }
     setStatus({ state: 'saved', at, message: null })
     return true
   } catch (err) {
@@ -354,6 +429,11 @@ export function startAutosave(options: AutosaveOptions = {}): () => void {
     assetsDirty = true
     schedule()
   })
+  // 영상 / 소리 원본도 같은 신호다. 같은 id 에 다른 파일이 들어오면 다시 써야 한다.
+  const unsubMedia = mediaStore.subscribe(() => {
+    assetsDirty = true
+    schedule()
+  })
 
   /**
    * 탭이 가려지거나 닫히는 순간 대기 중인 저장을 바로 내보낸다.
@@ -385,6 +465,7 @@ export function startAutosave(options: AutosaveOptions = {}): () => void {
     if (timer !== null) window.clearTimeout(timer)
     unsubDoc()
     unsubAssets()
+    unsubMedia()
     document.removeEventListener('visibilitychange', onHidden)
     window.removeEventListener('pagehide', onPageHide)
   }
@@ -429,7 +510,14 @@ export interface RecoveryInfo {
  * 나머지를 지운다. 스냅샷도 상한을 넘으면 밀려난다. 그 뒤에 [복구] 를 누르면 그림이
  * 바뀌어 있거나 비어 있다. 그래서 찾은 순간의 문서와 픽셀을 메모리에 들고 있는다.
  */
-let pendingRecovery: { id: number; doc: string; assets: Map<string, Uint8Array> } | null = null
+let pendingRecovery: {
+  id: number
+  doc: string
+  assets: Map<string, Uint8Array>
+  media: Map<string, Blob>
+  /** 붙잡은 순간의 assetWriteRuns. 그 뒤로 assets 스토어에 쓴 적이 있는지 가린다. */
+  writes: number
+} | null = null
 
 /**
  * 이어 열 작업이 있으면 알려 준다. 없으면 null.
@@ -445,15 +533,16 @@ export async function hasRecovery(): Promise<RecoveryInfo | null> {
     /** 이 문서가 쓰는 그림을 DB 에서 모은다. complete 는 하나도 빠지지 않았는가다. */
     const collect = async (
       docJson: string,
-    ): Promise<{ assets: Map<string, Uint8Array>; complete: boolean }> => {
+    ): Promise<{ assets: Map<string, Uint8Array>; media: Map<string, Blob>; complete: boolean }> => {
       const assets = new Map<string, Uint8Array>()
+      const media = new Map<string, Blob>()
       let complete = true
       for (const ref of migrateProject(docJson).doc.assets) {
         const record = await db.get('assets', ref.id)
-        if (record) assets.set(ref.id, record.bytes)
+        if (record) takeRecord(record, assets, media)
         else complete = false
       }
-      return { assets, complete }
+      return { assets, media, complete }
     }
 
     /*
@@ -465,11 +554,11 @@ export async function hasRecovery(): Promise<RecoveryInfo | null> {
     if (tail && (!snapshot || tail.at >= snapshot.at)) {
       if (tail.layerCount === 0) return null
       try {
-        const { assets, complete } = await collect(tail.doc)
+        const { assets, media, complete } = await collect(tail.doc)
         // 그림을 넣자마자 닫았으면 픽셀이 아직 DB 에 없다. 그림 없는 레이어를 여느니
         // 한 걸음 앞의 스냅샷을 연다.
         if (complete) {
-          pendingRecovery = { id: TAIL_ID, doc: tail.doc, assets }
+          pendingRecovery = { id: TAIL_ID, doc: tail.doc, assets, media, writes: assetWriteRuns }
           return { id: TAIL_ID, at: tail.at, layerCount: tail.layerCount }
         }
       } catch {
@@ -485,8 +574,8 @@ export async function hasRecovery(): Promise<RecoveryInfo | null> {
 
     // 붙잡아 두기에 실패해도 이어 열기는 한다. 그때는 예전처럼 DB 에서 읽는다.
     try {
-      const { assets } = await collect(snapshot.doc)
-      pendingRecovery = { id: snapshot.id, doc: snapshot.doc, assets }
+      const { assets, media } = await collect(snapshot.doc)
+      pendingRecovery = { id: snapshot.id, doc: snapshot.doc, assets, media, writes: assetWriteRuns }
     } catch {
       pendingRecovery = null
     }
@@ -507,10 +596,12 @@ export async function restoreRecovery(id?: number): Promise<boolean> {
     const held = pendingRecovery && (id === undefined || pendingRecovery.id === id) ? pendingRecovery : null
     let doc: MotionProject
     let assets: Map<string, Uint8Array>
+    let media = new Map<string, Blob>()
     if (held) {
       // 배너를 띄울 때 붙잡아 둔 것을 쓴다. DB 의 것은 그 사이 덮였을 수 있다.
       doc = migrateProject(held.doc).doc
       assets = held.assets
+      media = held.media
     } else {
       const db = await getDb()
       const snapshot =
@@ -523,23 +614,39 @@ export async function restoreRecovery(id?: number): Promise<boolean> {
       assets = new Map<string, Uint8Array>()
       for (const ref of doc.assets) {
         const record = await db.get('assets', ref.id)
-        if (record) assets.set(ref.id, record.bytes)
+        if (record) takeRecord(record, assets, media)
       }
     }
-    await restoreBundle({ doc, assets })
+    await restoreBundle({ doc, assets, media })
     // 다 열린 뒤에 놓는다. 여는 도중 실패하면 [다시 시도] 가 같은 것을 다시 집어야 한다.
     // 꼬리로 이어 여는 경우(TAIL_ID)는 DB 에 같은 키의 스냅샷이 없어 이것이 유일한 출처다.
     pendingRecovery = null
 
     encodedBitmaps.clear()
+    storedMedia.clear()
     if (held) {
       // 붙잡아 둔 것으로 복구했다. DB 의 같은 id 는 그 사이 다른 그림으로 덮였을 수
       // 있으므로 전부 다시 쓴다.
       assetsDirty = true
       docDirty = true
+      /*
+       * 영상과 소리 원본은 예외다. 붙잡은 뒤로 assets 스토어에 쓴 적이 없으면 DB 의
+       * 것이 방금 읽은 그 파일이다. 다시 쓰면 새로고침할 때마다 수백 MB 를 통째로
+       * 적고, 그동안 용량이 두 배로 필요해 멀쩡한 작업에 저장 실패 경고가 뜬다.
+       */
+      if (held.writes === assetWriteRuns) {
+        for (const [assetId, blob] of held.media) {
+          if (mediaStore.get(assetId) === blob) storedMedia.set(assetId, blob)
+        }
+      }
     } else {
       // 복구한 비트맵은 방금 DB 에서 온 것이다. 다시 인코딩할 필요가 없다.
       for (const ref of doc.assets) {
+        if (isMediaAsset(ref)) {
+          const blob = mediaStore.get(ref.id)
+          if (blob) storedMedia.set(ref.id, blob)
+          continue
+        }
         const bitmap = assetRegistry.get(ref.id)
         if (bitmap) encodedBitmaps.set(ref.id, bitmap)
       }
@@ -564,6 +671,7 @@ export async function clearAutosave(): Promise<void> {
     await db.clear('snapshots')
     await db.clear('assets')
     encodedBitmaps.clear()
+    storedMedia.clear()
     // 이게 없으면 스토어를 비운 뒤에도 멤버십이 같다고 판정해 픽셀이 다시 안 써진다.
     savedAssetIds.clear()
     clearTail()

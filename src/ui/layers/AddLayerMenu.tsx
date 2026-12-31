@@ -13,8 +13,9 @@
 
 import { useRef, useState, type ReactNode } from 'react'
 
-import { importImageFile, isSupportedImageFile, toErrorMessage } from '@/imageprep/index.ts'
-import { useDocumentStore } from '@/state/document.ts'
+import { toErrorMessage } from '@/imageprep/index.ts'
+import { IMPORT_ACCEPT, importFileToDocument, isImportableFile } from '@/media/importFile.ts'
+import { livePlayheadFrame } from '@/ui/canvas/livePlayhead.ts'
 import { useLayerUiStore } from '@/state/layerUi.ts'
 
 function IconPlus() {
@@ -26,8 +27,10 @@ function IconPlus() {
 }
 
 export interface AddLayerMenuProps {
-  /** 버튼 문구. 기본은 "이미지 추가". */
+  /** 버튼 문구. 기본은 "이미지 추가". 그림과 영상과 소리를 모두 받는다. */
   label?: string
+  /** 문구를 줄여 쓸 때 낭독기가 읽을 온전한 이름. */
+  ariaLabel?: string
   /** 버튼에 덧붙일 클래스. 기본은 mm-btn mm-btn-block. */
   className?: string
   /** 아이콘을 갈아끼우고 싶을 때. */
@@ -38,11 +41,11 @@ export interface AddLayerMenuProps {
 
 export function AddLayerMenu({
   label = '이미지 추가',
+  ariaLabel,
   className = 'mm-btn mm-btn-block',
   icon,
   onImported,
 }: AddLayerMenuProps) {
-  const addImage = useDocumentStore((s) => s.addImage)
   const setSelectedLayerIds = useLayerUiStore((s) => s.setSelectedLayerIds)
 
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -71,7 +74,7 @@ export function AddLayerMenu({
       if (!file) continue
       const shown = file.name || '파일'
 
-      if (!isSupportedImageFile(file)) {
+      if (!isImportableFile(file)) {
         failures.push(`${shown}: 지원하지 않는 형식입니다.`)
         failed += 1
         setProgress({ done: i + 1, total: files.length })
@@ -79,14 +82,10 @@ export function AddLayerMenu({
       }
 
       try {
-        const imported = await importImageFile(file)
-        const { layerId } = addImage({
-          name: imported.name,
-          bitmap: imported.bitmap,
-          hasAlpha: imported.hasAlpha,
-        })
-        added.push(layerId)
-        if (imported.warning) failures.push(`${shown}: ${imported.warning}`)
+        // 영상과 소리는 재생헤드 자리에 놓는다. 그림은 구간 없이 전체에 깔린다.
+        const outcome = await importFileToDocument(file, livePlayheadFrame())
+        added.push(outcome.layerId)
+        if (outcome.warning) failures.push(`${shown}: ${outcome.warning}`)
       } catch (err) {
         failures.push(`${shown}: ${toErrorMessage(err)}`)
         failed += 1
@@ -116,10 +115,12 @@ export function AddLayerMenu({
         type="button"
         className={className}
         disabled={busy}
+        aria-label={busy ? undefined : ariaLabel}
+        title={ariaLabel}
         onClick={() => inputRef.current?.click()}
       >
         {icon ?? <IconPlus />}
-        {busy ? busyLabel : label}
+        <span className="mm-lyr-add-label">{busy ? busyLabel : label}</span>
       </button>
 
       {/* 숨긴 입력. 포커스는 위 버튼이 대표한다. */}
@@ -127,7 +128,7 @@ export function AddLayerMenu({
         ref={inputRef}
         className="mm-visually-hidden"
         type="file"
-        accept="image/*"
+        accept={IMPORT_ACCEPT}
         multiple
         tabIndex={-1}
         aria-hidden="true"

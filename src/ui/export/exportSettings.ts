@@ -15,7 +15,7 @@ import { CANVAS_MAX, GIF_COLOR_CHOICES } from '@/core/types.ts'
 import { FREEZE_DEFAULT } from '@/export/compress.ts'
 import type { ExportFormat, ExportSettings } from '@/export/pipeline.ts'
 
-export type ExportPurposeId = 'sticker' | 'web' | 'messenger' | 'sns' | 'custom'
+export type ExportPurposeId = 'sticker' | 'web' | 'messenger' | 'sns' | 'video' | 'custom'
 
 /**
  * 용량 등급.
@@ -130,6 +130,23 @@ export const EXPORT_PURPOSES: readonly ExportPurpose[] = [
     maxColors: 256,
     dither: 0.5,
     weight: 'heavy',
+    available: true,
+  },
+  {
+    id: 'video',
+    label: '영상 파일로 저장하기',
+    description: '소리까지 한 파일에 담깁니다. 편집 프로그램과 SNS 어디서나 열립니다. 투명 배경은 담기지 않습니다.',
+    formatLabel: 'MP4',
+    format: 'mp4',
+    // 영상은 원본 크기 그대로 낸다. 줄이고 싶으면 '직접 고르기' 에서 정한다.
+    maxWidth: CANVAS_MAX,
+    // 영상은 60fps 까지 그대로 담는다. "fps 가 높다" 는 안내가 뜨지 않게 가장 높은 값을 적는다.
+    fps: 60,
+    maxBytes: 0,
+    transparent: false,
+    maxColors: 256,
+    dither: 0,
+    weight: 'light',
     available: true,
   },
   {
@@ -274,7 +291,9 @@ export function estimateDurationSec(
   const renderMsPerMpx = 25
   // WebP 는 wasm 안에서 도므로 JS deflate 인 APNG 보다는 싸고, 팔레트 한 번으로
   // 끝나는 GIF 보다는 비싸다. 셋 다 실측이 아니라 어림값이다.
-  const encodeMsPerMpx = format === 'apng' ? 260 : format === 'webp' ? 190 : 130
+  // MP4 는 브라우저의 하드웨어 인코더가 맡아서 가장 싸다.
+  const encodeMsPerMpx =
+    format === 'apng' ? 260 : format === 'webp' ? 190 : format === 'mp4' ? 20 : 130
   const ms = frameCount * (fixedMs + mpx * (renderMsPerMpx + encodeMsPerMpx))
   return ms / 1000
 }

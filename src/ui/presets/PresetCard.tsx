@@ -23,9 +23,13 @@
 
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { resolveComposition } from '@/core/evaluate.ts'
+import type { Renderer } from '@/core/renderer/index.ts'
 import type { MotionProject } from '@/core/types.ts'
 import { frameToSec } from '@/core/time.ts'
+import { getPoster } from '@/media/poster.ts'
 import { readbackToStraight } from '@/export/pipeline.ts'
+import { CATEGORY_LABELS } from '@/motions/registry.ts'
 import type { MotionCategory, MotionPreset, SizeClass } from '@/motions/types.ts'
 import { getActiveRenderer } from '@/ui/canvas/rendererHandle.ts'
 
@@ -78,7 +82,16 @@ export function readPresetMeta(preset: MotionPreset): PresetMeta {
     cost: preset.size,
     needsLargeSource: preset.largeSource === true,
     flashWarning: preset.flashWarning === true,
-    keywords: [preset.label, preset.hint, preset.category, ...preset.tags].join(' ').toLowerCase(),
+    // 분류의 한글 이름도 넣는다. 없으면 "지지직" 을 쳐도 그 분류의 대부분이 안 나온다.
+    keywords: [
+      preset.label,
+      preset.hint,
+      preset.category,
+      CATEGORY_LABELS[preset.category] ?? '',
+      ...preset.tags,
+    ]
+      .join(' ')
+      .toLowerCase(),
     textOnly: preset.textOnly === true,
   }
 }
@@ -146,13 +159,72 @@ export function clearThumbnailCache(): void {
   stripCache.clear()
 }
 
-/** 루프 전체를 균등 샘플한다. n=1 이면 첫 프레임 정지 썸네일이다. */
+/**
+ * 루프 전체를 균등 샘플한다. n=1 이면 정지 썸네일이다.
+ *
+ * 정지 썸네일은 첫 프레임이 아니라 뒤쪽에서 고른다. 등장 계열은 첫 프레임이 비어 있어
+ * (불투명도 0, 가리기 0) 카드가 빈 바둑판으로 보인다.
+ */
 function pickFrames(doc: MotionProject, count: number): number[] {
   const total = Math.max(1, doc.timeline.durationFrames)
   const n = Math.max(1, Math.min(count, total))
+  if (n === 1) return [stillFrame(doc, total)]
   const frames: number[] = []
   for (let i = 0; i < n; i += 1) frames.push(Math.round((i * total) / n))
   return frames
+}
+
+/**
+ * 정지 카드에 쓸 한 장.
+ *
+ * 뒤쪽(60%)을 먼저 본다. 등장 모션은 다 들어온 뒤라야 그림이 보인다. 사라지는 모션은
+ * 거기서 이미 비어 있으므로, 그림이 가장 많이 보이는 앞쪽 장면으로 물러난다.
+ */
+const STILL_CANDIDATES = [0.6, 0.3, 0.1, 0] as const
+
+function stillFrame(doc: MotionProject, total: number): number {
+  let best = 0
+  let bestShown = -1
+  for (const ratio of STILL_CANDIDATES) {
+    const frame = Math.min(total - 1, Math.round(total * ratio))
+    let shown = 0
+    for (const layer of resolveComposition(doc, frame)) {
+      if (!layer.visible) continue
+      const opacity = Math.min(1, Math.max(0, layer.transform.opacity))
+      const reveal = Math.min(1, Math.max(0, layer.transform.reveal))
+      shown += opacity * reveal
+    }
+    // 같으면 앞 후보(뒤쪽 장면)를 지킨다.
+    if (shown > bestShown + 1e-6) {
+      best = frame
+      bestShown = shown
+    }
+  }
+  return best
+}
+
+/**
+ * 영상 레이어에 지금 올라와 있는 프레임이 없으면 포스터를 잠깐 빌려 준다.
+ *
+ * 영상 텍스처는 미리보기가 재생 위치에 맞춰 올린다. 파일을 막 넣었거나 재생 위치가
+ * 클립 밖이면 비어 있고, 그대로 구우면 카드가 투명하게 굳는다.
+ *
+ * @returns 빌려 준 레이어 id 들. 포스터가 아직 만들어지는 중이면 null.
+ */
+function lendPosters(renderer: Renderer, doc: MotionProject): string[] | null {
+  const lent: string[] = []
+  for (const layer of doc.layers) {
+    if (layer.type !== 'video' || !layer.assetId || renderer.hasVideoFrame(layer.id)) continue
+    const asset = doc.assets.find((a) => a.id === layer.assetId)
+    const poster = getPoster(layer.assetId)
+    if (!asset || !poster) {
+      for (const id of lent) renderer.clearVideoFrame(id)
+      return null
+    }
+    renderer.setVideoFrame(layer.id, poster, asset.naturalW, asset.naturalH)
+    lent.push(layer.id)
+  }
+  return lent
 }
 
 /** 캔버스 비율을 지키며 128px 상자 안에 넣는다. */
@@ -233,6 +305,16 @@ function step(): void {
   const { renderer } = handle
   const gl = renderer.gl
   const frame = current.frames[current.index]!
+
+  // 포스터가 아직 없으면 조금 기다린다. 끝내 안 오면(읽지 못하는 영상) 그대로 굽는다.
+  let lent = lendPosters(renderer, current.doc)
+  if (lent === null && current.retries <= 120) {
+    current.retries += 1
+    schedule()
+    return
+  }
+  lent ??= []
+
   const pooled = renderer.targets.acquire(current.w, current.h, 'rgba8')
 
   try {
@@ -259,6 +341,8 @@ function step(): void {
     schedule()
     return
   } finally {
+    // 빌린 포스터는 돌려놓는다. 남겨 두면 미리보기가 흐린 포스터를 영상 대신 그린다.
+    for (const id of lent) renderer.clearVideoFrame(id)
     // 프리뷰가 다시 기본 프레임버퍼에 그리도록 되돌린다.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     renderer.targets.release(pooled)

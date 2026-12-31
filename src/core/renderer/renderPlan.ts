@@ -46,13 +46,15 @@ export function renderStepsForRange(
   subtreeEnd: readonly number[],
   from: number,
   to: number,
+  /** 어느 단계에서도 따로 그리지 않을 번호들. 밑판의 반복 복사본이 여기 든다. */
+  never?: ReadonlySet<number>,
 ): RenderStep[] {
   const steps: RenderStep[] = []
   /** 이 범위 안에서 밑판 차례에 이미 그려질 번호들. 덩어리를 만날 때 채운다. */
   let skip: Set<number> | null = null
 
   for (let k = Math.max(0, from); k <= to; k += 1) {
-    if (skip?.has(k)) continue
+    if (skip?.has(k) || never?.has(k)) continue
 
     const group = groupByBase.get(k)
     if (group) {

@@ -15,7 +15,7 @@
  * 왕복마다 길이가 줄었다.
  */
 
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
 import { createEmptyProject, createImageLayer, resetIdCounter } from '@/core/factory.ts'
 import {
@@ -99,13 +99,21 @@ describe('속도 눈금 변환', () => {
    */
   it('1배 자리에 걸림쇠가 있다', () => {
     const center = pFromSpeed(1)
-    for (const p of [center, center - SPEED_STEP, center + SPEED_STEP]) {
+    for (const p of [center, center - SPEED_STEP * 0.4, center + SPEED_STEP * 0.4]) {
       expect(speedFromPSnapped(p)).toBe(1)
     }
-    // 걸림쇠는 한 칸 안쪽에서만 동작한다. 그 밖에서는 눈금 그대로다.
-    for (const p of [0, 0.5, center - SPEED_STEP * 3, center + SPEED_STEP * 3, 1]) {
+    // 걸림쇠는 반 칸 안쪽에서만 동작한다. 그 밖에서는 눈금 그대로다.
+    for (const p of [0, 0.5, center - SPEED_STEP, center + SPEED_STEP, 1]) {
       expect(speedFromPSnapped(p)).toBeCloseTo(speedFromP(p), 9)
     }
+  })
+
+  it('눈금 위에서는 1배에 걸리는 자리가 하나뿐이라 키보드로 지나갈 수 있다', () => {
+    const snapped: number[] = []
+    for (let i = 0; i <= Math.round(1 / SPEED_STEP); i += 1) {
+      if (speedFromPSnapped(i * SPEED_STEP) === 1) snapped.push(i)
+    }
+    expect(snapped).toHaveLength(1)
   })
 })
 
@@ -300,8 +308,8 @@ describe('재적용 대상 가드', () => {
 
     s().undo()
     expect(s().doc.presetRef).toBeUndefined()
-    // 화면 상태는 그대로 남는다. 이것이 이 버그의 전제다.
-    expect(usePresetUiStore.getState().appliedId).toBe('zoom.pop')
+    // 화면 상태도 문서를 따라 비워진다 (presetActions 의 문서 구독).
+    expect(usePresetUiStore.getState().appliedId).toBeNull()
 
     const layersBefore = JSON.stringify(s().doc.layers)
     const pastBefore = s().past.length
@@ -471,5 +479,67 @@ describe('레이어별 모션 배수', () => {
     const layer = s().doc.layers.find((l) => l.id === fast)!
     expect(layer.motionRepeat).toBe(MOTION_REPEAT_MAX)
     expect(effectiveRepeat(layer, 6)).toBe(3)
+  })
+})
+
+describe('문서와 공통 노브의 동기화', () => {
+  beforeEach(() => {
+    resetIdCounter()
+    useDocumentStore.getState().replaceDocument(createEmptyProject())
+    usePresetUiStore.setState({ appliedId: null, strength: 0.5, speed: 1 })
+  })
+
+  it('프리셋을 갈아탄 뒤 실행취소하면 적용 표시와 슬라이더가 앞 프리셋으로 돌아온다', () => {
+    const store = useDocumentStore.getState()
+    store.addShape({ name: '네모', shape: { kind: 'rect' } as never })
+    usePresetUiStore.getState().setStrength(0.8)
+    expect(applyPresetToDocument('zoom.pop').ok).toBe(true)
+    usePresetUiStore.getState().setStrength(0.2)
+    const second = 'zoom.slowIn'
+    expect(applyPresetToDocument(second).ok).toBe(true)
+    expect(usePresetUiStore.getState().appliedId).toBe(second)
+
+    useDocumentStore.getState().undo()
+    expect(useDocumentStore.getState().doc.presetRef?.id).toBe('zoom.pop')
+    expect(usePresetUiStore.getState().appliedId).toBe('zoom.pop')
+    expect(usePresetUiStore.getState().strength).toBe(0.8)
+  })
+
+  it('프리셋이 걸린 문서를 열면 저장된 세기와 속도가 슬라이더에 온다', () => {
+    const store = useDocumentStore.getState()
+    store.addShape({ name: '네모', shape: { kind: 'rect' } as never })
+    usePresetUiStore.getState().setStrength(0.9)
+    applyPresetToDocument('zoom.pop')
+    const saved = JSON.parse(JSON.stringify(useDocumentStore.getState().doc))
+
+    useDocumentStore.getState().replaceDocument(createEmptyProject())
+    expect(usePresetUiStore.getState().appliedId).toBeNull()
+    usePresetUiStore.getState().setStrength(0.1)
+
+    useDocumentStore.getState().replaceDocument(saved)
+    expect(usePresetUiStore.getState().appliedId).toBe('zoom.pop')
+    expect(usePresetUiStore.getState().strength).toBe(0.9)
+  })
+})
+
+describe('프리셋을 갈아탈 때의 반복 방식', () => {
+  const loopOf = () => useDocumentStore.getState().doc.timeline.loop.mode
+  const idOf = (safe: string) => MOTION_PRESETS.find((p) => p.loopSafe === safe && !p.textOnly)!.id
+
+  it('손대지 않은 반복은 새 프리셋의 제안을 따른다', () => {
+    reset()
+    applyPresetToDocument(idOf('pingPongOnly'))
+    expect(loopOf()).toBe('pingPong')
+    applyPresetToDocument(idOf('seamless'))
+    // 왕복이 남으면 이음새형 모션이 한 바퀴 돌고 거꾸로 되감긴다.
+    expect(loopOf()).toBe('loop')
+  })
+
+  it('직접 바꾼 반복은 지킨다', () => {
+    reset()
+    applyPresetToDocument(idOf('seamless'))
+    useDocumentStore.getState().setLoopMode('once')
+    applyPresetToDocument(idOf('pingPongOnly'))
+    expect(loopOf()).toBe('once')
   })
 })

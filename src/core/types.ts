@@ -47,7 +47,24 @@ export interface CanvasConfig {
  */
 export const CANVAS_MIN = 16
 export const CANVAS_MAX = 4000
-export const FRAMES_MAX = 120
+/**
+ * 문서 길이의 상한(프레임).
+ *
+ * 예전에는 120 이었다. 스티커 한 토막이면 충분했기 때문이다. 영상 편집을 하려면
+ * 분 단위가 필요하다. 36000 은 60fps 로 10분, 30fps 로 20분이다.
+ *
+ * 긴 문서를 APNG / GIF 로 내보내면 용량이 감당이 안 된다. 그쪽은 내보내기 화면이
+ * 길이를 보고 MP4 를 권한다.
+ */
+export const FRAMES_MAX = 36000
+/**
+ * 모션 한 바퀴의 상한(프레임).
+ *
+ * 프리셋과 도형 장면이 "이 모션은 몇 프레임짜리인가" 를 정할 때 쓰는 천장이다.
+ * 문서 길이 상한과 같은 값이었는데, 문서가 길어졌다고 "톡 튀며 등장" 이 5분짜리가
+ * 되면 안 된다. 예전 값을 그대로 지킨다.
+ */
+export const MOTION_FRAMES_MAX = 120
 
 /**
  * 속도 노브의 범위. 값이 클수록 짧아진다. 시간에만 작용하고 진폭에는 섞이지 않는다.
@@ -82,7 +99,7 @@ export interface LoopSpec {
  * 선택 가능한 fps.
  * GIF 는 1/100초 격자라 100/N 인 값만 정확히 표현된다 (10 / 12.5 / 20 / 25 / 50).
  */
-export const FPS_CHOICES = [10, 12, 12.5, 15, 20, 24, 25, 30, 50] as const
+export const FPS_CHOICES = [10, 12, 12.5, 15, 20, 24, 25, 30, 50, 60] as const
 export type Fps = (typeof FPS_CHOICES)[number]
 
 /**
@@ -163,6 +180,21 @@ export interface AssetRef {
   naturalH: number
   hasAlpha: boolean
   prep?: AssetPrep
+  /**
+   * 에셋의 종류. 없으면 그림이다 (옛 문서에는 이 키가 없다).
+   *
+   * 영상과 소리는 원본 파일을 그대로 보관한다. 다시 인코딩하면 화질이 깎이고
+   * 가져오는 데 영상 길이만큼 시간이 든다.
+   */
+  kind?: 'video' | 'audio'
+  /** 원본 파일의 MIME. 영상 / 소리에만 있다. 저장 파일의 확장자를 정한다. */
+  mime?: string
+  /** 소스 길이(초). 영상 / 소리에만 있다. */
+  durationSec?: number
+  /** 영상에 소리 트랙이 있는가. true 일 때만 키를 만든다. */
+  hasAudio?: boolean
+  /** 영상의 초당 프레임 수. 알 수 있을 때만 적는다. */
+  sourceFps?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +355,14 @@ export interface EffectInstance {
   requiresHistory: boolean
   /** [startFrame, endFrame], 생략 시 전 구간 */
   range?: [number, number]
+  /**
+   * 이 효과의 한 바퀴 길이(프레임). 소수일 수 있다. 없으면 레이어의 한 바퀴와 같다.
+   *
+   * 있으면 "루프당 몇 번" 으로 적힌 값(물결의 주기, 주사선의 롤)과 구간(range)이
+   * 이 길이마다 되풀이된다. 길이를 못박은 문서에 프리셋을 걸 때 쓴다. 모션은 한 주기를
+   * 여러 번 이어 붙이는데 효과만 문서 전체를 한 바퀴로 돌면 박자가 갈라진다.
+   */
+  period?: number
   params: Record<string, EffectParam>
 }
 
@@ -398,6 +438,8 @@ export interface ShapeSpec {
   innerRatio: number
   /** 부채꼴이 도는 각도. 360 이면 원이 된다. */
   sweepDeg: number
+  /** 그라디언트. 없으면 단색이다. 없을 때는 키를 만들지 않는다 (JSON 왕복 결정론). */
+  gradient?: ShapeGradient
 }
 
 // ---------------------------------------------------------------------------
@@ -509,9 +551,115 @@ export type FitMode = 'cover' | 'contain' | 'fill' | 'none'
  */
 export type FrameFit = 'contain' | 'crop' | 'cover'
 
-export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'lighten' | 'darken'
+export type BlendMode =
+  | 'normal'
+  | 'multiply'
+  | 'screen'
+  | 'overlay'
+  | 'lighten'
+  | 'darken'
+  /** 더하기. 빛 / 불꽃 / 번쩍임처럼 겹칠수록 밝아져야 하는 것에 쓴다. */
+  | 'add'
+  /** 차이. 겹친 자리의 색이 뒤집힌다. */
+  | 'difference'
 
-export type LayerType = 'image' | 'solid' | 'group' | 'shape' | 'text' | 'particle'
+export const BLEND_MODE_LIST: readonly BlendMode[] = [
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'lighten',
+  'darken',
+  'add',
+  'difference',
+]
+
+// ---------------------------------------------------------------------------
+// 반복 배치 (리피터)
+// ---------------------------------------------------------------------------
+
+/**
+ * 어떻게 늘어놓는가.
+ *
+ *   line    한 줄로. 한 장마다 (dx, dy) 만큼 간다
+ *   grid    바둑판으로. columns 장마다 줄을 바꾼다
+ *   radial  둥글게. 캔버스 가운데를 축으로 한 장마다 rotate 도씩 돈다
+ */
+export type RepeatMode = 'line' | 'grid' | 'radial'
+
+export const REPEAT_COUNT_MAX = 100
+
+/**
+ * 레이어 한 장을 여러 장으로 늘어놓는다.
+ *
+ * 복사본은 문서에 없다. 그리는 순간에만 만들어진다 (core/evaluate.ts). 그래서 원본을
+ * 고치면 전부 따라 바뀌고, 저장 파일도 레이어 한 장 분량이다.
+ *
+ * stagger 가 이 기능의 절반이다. 복사본마다 시간이 그만큼 늦게 흐르므로, 움직이는
+ * 레이어에 걸면 잔상(에코)이 되고 등장 모션에 걸면 차례로 나타나는 줄이 된다.
+ */
+export interface RepeatSpec {
+  /** 원본을 포함한 장수. 2 이상이다. */
+  count: number
+  mode: RepeatMode
+  /** 한 장마다 옮기는 거리(px). radial 에서는 쓰지 않는다. */
+  dx: number
+  dy: number
+  /** grid 의 한 줄 장수. */
+  columns: number
+  /** 한 장마다 더 도는 각도(도). radial 에서는 자리도 이만큼 돈다. */
+  rotate: number
+  /** 한 장마다 곱하는 배율. 1 이면 그대로다. */
+  scale: number
+  /** 한 장마다 곱하는 불투명도. 1 이면 그대로, 0.8 이면 뒤로 갈수록 흐려진다. */
+  fade: number
+  /** 한 장마다 늦추는 시간(프레임). 0 이면 전부 같은 순간이다. */
+  stagger: number
+}
+
+/** 도형의 그라디언트. 채우기 색에서 이 색으로 넘어간다. */
+export interface ShapeGradient {
+  type: 'linear' | 'radial'
+  /** 끝 색. `#rrggbb` 또는 `#rrggbbaa`. */
+  color: string
+  /** linear 의 방향(도). 0 은 왼쪽에서 오른쪽, 90 은 위에서 아래다. */
+  angle: number
+}
+
+export type LayerType =
+  | 'image'
+  | 'solid'
+  | 'group'
+  | 'shape'
+  | 'text'
+  | 'particle'
+  /** 영상. 그림은 이미지 레이어와 똑같이 합성되고 소리가 있으면 함께 난다. */
+  | 'video'
+  /** 소리만. 아무것도 그리지 않는다. */
+  | 'audio'
+
+// ---------------------------------------------------------------------------
+// 영상 / 소리
+// ---------------------------------------------------------------------------
+
+export const MEDIA_VOLUME_MAX = 2
+export const MEDIA_RATE_MIN = 0.25
+export const MEDIA_RATE_MAX = 4
+
+export interface MediaSpec {
+  /** 소리 크기. 1 이 원래 크기이고 0 은 무음이다. 0~MEDIA_VOLUME_MAX. */
+  volume: number
+  /** 소리를 끈다. 크기 값은 그대로 남아 다시 켜면 돌아온다. true 일 때만 키를 만든다. */
+  muted?: boolean
+  /** 재생 속도. 1 이 원래 속도다. 1 이면 키를 만들지 않는다. */
+  rate?: number
+  /** 소스가 끝나면 처음부터 다시 튼다. true 일 때만 키를 만든다. */
+  loop?: boolean
+  /** 소리가 서서히 커지는 프레임 수. 구간 시작에서 센다. */
+  fadeIn?: number
+  /** 소리가 서서히 작아지는 프레임 수. 구간 끝에서 센다. */
+  fadeOut?: number
+}
 
 // ---------------------------------------------------------------------------
 // 글자
@@ -600,6 +748,14 @@ export const CHAR_IN_MODE_LIST: readonly CharInMode[] = [
 export type CharOrder = 'forward' | 'backward' | 'center' | 'edges' | 'random'
 
 /**
+ * 등장의 단위. 글자 하나씩 / 낱말 하나씩 / 줄 하나씩.
+ *
+ * 낱말과 줄에서는 한 덩이의 글자들이 같은 순간에 같은 움직임으로 들어온다.
+ * 자막과 제목 연출은 대부분 낱말이나 줄 단위다.
+ */
+export type CharUnit = 'char' | 'word' | 'line'
+
+/**
  * 글자 하나의 속도 곡선.
  *
  * 전체 진행률이 아니라 글자마다 걸린다. 이 구별이 쫀득함의 전부다.
@@ -648,6 +804,8 @@ export interface CharAnimSpec {
   /** 출발 배율. */
   scale: number
   order: CharOrder
+  /** 등장의 단위. 없으면 글자 하나씩이다. 글자일 때는 키를 만들지 않는다. */
+  unit?: CharUnit
   /**
    * 글자 하나의 속도 곡선. 진행률 트랙의 곡선과 다른 축이다.
    *
@@ -764,6 +922,18 @@ export interface Layer {
    */
   clipToBelow?: boolean
   /**
+   * 자르기를 뒤집는다. 밑판이 그린 자리의 바깥에서만 보인다. clipToBelow 와 함께일
+   * 때만 뜻이 있다. 참일 때만 키를 남긴다.
+   */
+  clipInvert?: boolean
+  /**
+   * 자르는 틀로만 쓴다. 위 레이어를 자르는 밑판 노릇은 하되 자기 자신은 그리지 않는다.
+   * 영상 편집에서 말하는 트랙 매트다. 참일 때만 키를 남긴다.
+   */
+  matteOnly?: boolean
+  /** 반복 배치. 없으면 한 장이다. 폴더와 파티클에는 걸리지 않는다 (core/repeat.ts). */
+  repeat?: RepeatSpec
+  /**
    * 이 레이어가 보이는 구간. 없으면 처음부터 끝까지다.
    *
    * 컷 편집의 토대다. 컷은 별도의 문서가 아니라 한 타임라인 위의 구간이고,
@@ -778,6 +948,27 @@ export interface Layer {
   inFade?: number
   /** 구간 끝에서 서서히 사라지는 프레임 수. */
   outFade?: number
+  /**
+   * 이 레이어의 0 프레임이 문서의 몇 프레임인가 (core/clock.ts). 없으면 0 이다.
+   *
+   * 트랙의 키, 모디파이어, 효과, 파티클, 영상과 소리의 소스 시간이 모두 이 시계를
+   * 쓴다. 타임라인에서 막대를 통째로 옮기면 이 값이 같이 움직여 내용이 따라온다.
+   * 0 이면 키를 만들지 않는다 (JSON 왕복 결정론).
+   */
+  timeOffset?: number
+  /**
+   * 이 레이어의 한 바퀴가 몇 프레임인가. 없으면 문서 길이다.
+   *
+   * 모션 반복과 모디파이어의 주기가 이 길이를 기준으로 돈다. 영상이 든 문서에서
+   * 길이를 바꿀 때 이미 넣어 둔 레이어에 그때의 문서 길이를 적어 둔다. 그래야 문서를
+   * 늘였다고 앞서 맞춰 둔 흔들림의 박자가 늘어지지 않는다.
+   */
+  timeSpan?: number
+  /**
+   * 영상 / 소리 레이어의 재생 설정. type 이 'video' 나 'audio' 일 때만 있다.
+   * 소스의 0초는 timeOffset 에 놓인다.
+   */
+  media?: MediaSpec
   /**
    * 글자 레이어의 내용. type 이 'text' 일 때만 있다.
    * shape 과 같은 이유로 있을 때만 키를 만든다 (JSON 왕복 결정론).
@@ -1128,10 +1319,28 @@ export interface ResolvedLayer {
    * 어긋날 여지가 생긴다.
    */
   isFolder?: boolean
+  /**
+   * 이 레이어의 시계가 문서 시계와 다를 때만 실린다 (core/clock.ts).
+   * 렌더러는 효과와 파티클을 문서 프레임이 아니라 이 값으로 돌린다.
+   */
+  clock?: { frame: number; durationFrames: number }
+  /**
+   * 영상 레이어다. 렌더러가 에셋 테이블 대신 레이어별 영상 프레임에서 텍스처를 찾는다
+   * (renderer/index.ts setVideoFrame).
+   */
+  video?: boolean
+  /** 소리 레이어다. 그리는 것이 없으므로 자르기의 밑판이 되지 못한다 (core/clip.ts). */
+  audio?: boolean
   /** 담고 있는 폴더의 id. 렌더러가 이 사슬을 따라 매트릭스를 곱한다. */
   folderId?: string
   /** 바로 아래 레이어 모양으로 자른다. 밑판을 찾는 규칙은 core/clip.ts 다. */
   clipToBelow?: boolean
+  /** 자르기를 뒤집는다. 밑판 바깥에서만 보인다. */
+  clipInvert?: boolean
+  /** 자르는 틀로만 쓴다. 이 레이어 자신은 그리지 않는다. */
+  matteOnly?: boolean
+  /** 반복 배치의 몇 번째 복사본인가. 원본에는 없다. */
+  instance?: number
   /**
    * 도형 레이어의 모양. 렌더러가 에셋 대신 이걸 그린다.
    *

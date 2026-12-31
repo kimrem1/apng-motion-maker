@@ -162,19 +162,13 @@
  * ------------------------------------------------------------------------ */
 
 /*
- * 도크 안에서 갤러리가 있던 자리를 그대로 이어받는다.
- * app.css 의 `.mm-left-dock > .mm-preset-gallery` 규칙이 더 이상 닿지 않으므로
- * 같은 값(남은 높이 전부 + min-height 0 + 윗선)을 여기서 다시 준다.
+ * 도크는 이 상자 하나로 찬다.
+ * 기준 높이는 0 이어야 한다. auto 면 갤러리의 내용 높이(수천 px)가 기준이 되어
+ * 도크가 화면 아래로 넘친다.
  */
 .mm-left-dock > .mm-dock-panels {
-  /*
-   * 기준 높이는 0 이어야 한다. auto 면 갤러리의 내용 높이(수천 px)가 기준이 되어
-   * 도크가 넘치고, 넘친 만큼을 레이어 창과 나눠 줄이느라 레이어 창이 항상 최소
-   * 높이(120px)로 눌린다. 레이어 한 줄도 다 보이지 않는다.
-   */
   flex: 1 1 0;
   min-height: 0;
-  border-top: 1px solid var(--border);
 }
 
 .mm-dock-panels {
@@ -224,4 +218,103 @@
   border-color: var(--accent);
   color: var(--text);
   font-weight: 600;
+}
+
+/* 그림은 레일에서만 쓴다. 가로 탭 줄(EASY)은 다섯 칸이라 글자만으로도 빠듯하다. */
+.mm-dock-tab svg {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+ * 세로 레일 (왼쪽 도크)
+ *
+ * 레일은 늘 보이고, 갤러리만 접힌다. 접어도 도구 이름이 남아 있어야 다시 여는
+ * 자리를 찾지 않는다.
+ * ------------------------------------------------------------------------ */
+
+.mm-dock-panels.is-rail {
+  flex-direction: row;
+}
+
+.mm-dock-panels.is-rail > .mm-dock-tabs {
+  flex-direction: column;
+  width: 56px;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-1);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.mm-dock-panels.is-rail .mm-dock-tab {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: var(--sp-2) 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--fs-xs);
+}
+
+.mm-dock-panels.is-rail .mm-dock-tab svg {
+  display: block;
+}
+
+.mm-dock-panels.is-rail .mm-dock-tab:hover {
+  background: var(--surface-hover);
+}
+
+/* 고른 도구 = 배경 + 왼쪽 마커 + 굵은 글자. 밝기 하나에만 기대지 않는다. */
+.mm-dock-panels.is-rail .mm-dock-tab[aria-selected='true'] {
+  border-color: transparent;
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
+.mm-dock-panels.is-rail > .mm-dock-panel-body {
+  flex: 1 1 0;
+  min-width: 0;
+  /* 제목과 목록이 패널 가장자리에 붙지 않게 한다. */
+  padding: var(--sp-3);
+}
+
+@media (max-width: 1023px) {
+  /*
+   * 세로로 쌓인 화면에서는 도크의 높이가 정해져 있지 않다(내용만큼). 기준 높이 0 을
+   * 그대로 두면 나눠 받을 높이가 없어 도크가 통째로 0 이 된다. 내용만큼 갖게 하고
+   * 갤러리는 정해진 높이 안에서 스크롤한다.
+   */
+  .mm-left-dock > .mm-dock-panels {
+    flex: none;
+  }
+
+  .mm-dock-panels.is-rail > .mm-dock-panel-body {
+    flex: none;
+    max-height: 420px;
+  }
+
+  /* 세로로 쌓인 화면에서는 레일을 가로 줄로 되돌린다. 옆에 둘 폭이 없다. */
+  .mm-dock-panels.is-rail {
+    flex-direction: column;
+  }
+
+  .mm-dock-panels.is-rail > .mm-dock-tabs {
+    flex-direction: row;
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mm-dock-panels.is-rail .mm-dock-tab {
+    flex: 1;
+    flex-direction: row;
+    justify-content: center;
+    gap: var(--sp-2);
+  }
+
+  .mm-dock-panels.is-rail .mm-dock-tab[aria-selected='true'] {
+    box-shadow: inset 0 -2px 0 0 var(--accent);
+  }
 }

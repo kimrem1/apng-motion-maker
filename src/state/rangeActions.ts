@@ -133,7 +133,7 @@ export function splitSequential(
 export function dropRangesAt(layerIds: readonly string[], frame: number): number {
   const store = useDocumentStore.getState()
   const last = lastFrame()
-  const entries: { layerId: string; inFrame: number; outFrame: number }[] = []
+  const entries: { layerId: string; inFrame: number; outFrame: number; shift?: number }[] = []
 
   for (const layerId of layerIds) {
     const layer = store.doc.layers.find((l) => l.id === layerId)
@@ -147,7 +147,18 @@ export function dropRangesAt(layerIds: readonly string[], frame: number): number
       ? Math.max(1, layer.outFrame! - layer.inFrame! + 1)
       : defaultRangeFrames(last + 1)
     const start = clamp(Math.round(frame), 0, Math.max(0, last - span + 1))
-    entries.push({ layerId, inFrame: start, outFrame: Math.min(last, start + span - 1) })
+    /*
+     * 통째로 옮기는 조작이다. 얼마나 옮겼는지를 함께 넘겨 시계도 따라가게 한다
+     * (마우스로 막대를 끄는 것과 같은 규칙). 빠뜨리면 영상의 구간만 옮겨지고
+     * 내용은 제자리에 남아 빈 화면이 된다. 스토어가 필요한 레이어에만 적용한다.
+     */
+    const from = hasRange ? layer.inFrame! : 0
+    entries.push({
+      layerId,
+      inFrame: start,
+      outFrame: Math.min(last, start + span - 1),
+      ...(start !== from ? { shift: start - from } : {}),
+    })
   }
 
   if (entries.length === 0) return 0

@@ -256,9 +256,25 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /** 한 주기 안의 위상 [0, 1). effFrame 기준이라 홀드 클럭이 그대로 반영된다. */
 export function loopPhase(ctx: EffectEvalContext): number {
-  const duration = Math.max(1, Math.floor(ctx.durationFrames))
+  // 한 바퀴 길이는 소수일 수 있다 (EffectInstance.period). 내림하면 이음새가 어긋난다.
+  const duration = Math.max(1, ctx.durationFrames)
   const f = ((Math.floor(ctx.effFrame) % duration) + duration) % duration
   return f / duration
+}
+
+/** 효과의 한 바퀴 길이. 뜻 있는 값일 때만 돌려준다. */
+export function effectPeriod(instance: EffectInstance): number | undefined {
+  const p = instance.period
+  return typeof p === 'number' && Number.isFinite(p) && p >= 2 ? p : undefined
+}
+
+/** 한 바퀴 안에서의 프레임. period 가 없으면 그대로다. */
+export function effectLocalFrame(instance: EffectInstance, frame: number): number {
+  const period = effectPeriod(instance)
+  if (period === undefined) return frame
+  // 정확히 배수인 프레임이 부동소수 오차로 앞 바퀴의 끝에 떨어지지 않게 살짝 민다.
+  const turn = Math.floor(frame / period + 1e-9)
+  return Math.max(0, frame - turn * period)
 }
 
 /**
@@ -360,7 +376,9 @@ export function isEffectActiveAt(instance: EffectInstance, frame: number): boole
   if (range) {
     const lo = Math.min(range[0], range[1])
     const hi = Math.max(range[0], range[1])
-    if (frame < lo || frame > hi) return false
+    // 한 바퀴 길이가 있으면 구간도 그 안에서 되풀이된다.
+    const local = Math.floor(effectLocalFrame(instance, frame))
+    if (local < lo || local > hi) return false
   }
   return true
 }

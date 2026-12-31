@@ -32,13 +32,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 
-import type { TrackProp } from '@/core/types.ts'
+import { FRAMES_MAX, type TrackProp } from '@/core/types.ts'
+import { isMediaLayer } from '@/core/media.ts'
+import { getWaveform, waveformStore } from '@/media/waveform.ts'
 import { nextDragSession, useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore, type LayerSelectMode } from '@/state/layerUi.ts'
 import {
@@ -52,6 +55,9 @@ import {
 import { useTimelineUiStore, type KeyRef } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
 import { frameForEdit } from '@/ui/canvas/livePlayhead.ts'
+import { PlayControls } from '@/ui/canvas/TransportBar.tsx'
+import { LayerPanel } from '@/ui/layers/LayerPanel.tsx'
+import { useResizable, type ResizableHandleProps } from '@/ui/shell/useResizable.ts'
 import { buildLayerRows } from '@/ui/layers/layerTree.ts'
 import { GraphEditor } from './GraphEditor.tsx'
 import { ClipAriaList, TimelineAriaTree } from './TimelineAriaTree.tsx'
@@ -79,11 +85,21 @@ import {
   type TimelineModel,
 } from './timelineDraw.ts'
 
-const HEADER_W = 156
+/** 머리 열은 레이어 목록이다. 손잡이, 썸네일, 이름, 버튼이 한 줄에 들어가는 폭. */
+const HEADER_W = 272
+/** 머리 열을 손잡이로 줄일 수 있는 하한. 머리 칸의 추가 버튼들이 들어가는 폭이다. */
+const HEADER_MIN_W = 232
+const HEADER_MAX_W = 520
+/** 머리 열을 넓혀도 막대 영역에 남겨 두는 폭. */
+const HEADER_KEEP_BODY = 240
+const HEADER_W_STORAGE_KEY = 'mm.timeline.headWidth'
 const RULER_H = 30
 const ROW_H = 24
-/** 클립 줄은 안에 막대가 들어가므로 트랙 줄보다 조금 높다. */
-const CLIP_ROW_H = 26
+/**
+ * 클립 줄은 곧 레이어 목록의 한 줄이다. 썸네일과 24px 버튼이 들어가는 높이다.
+ * 머리 열의 줄(.mm-lyr-row)은 이 값을 --mm-clip-row-h 로 받아 쓴다.
+ */
+const CLIP_ROW_H = 32
 /** 두 층 사이의 구분 머리. */
 const SECTION_H = 18
 /** 재생 헤드나 이웃 키에 달라붙는 거리. */
@@ -132,17 +148,6 @@ const TIMELINE_CSS = `
   border-left: 1px solid var(--border);
 }
 
-.tl__title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-transform: uppercase;
-}
 
 .tl__frame {
   font-family: var(--font-mono);
@@ -165,10 +170,47 @@ const TIMELINE_CSS = `
 }
 
 .tl__head {
+  --mm-clip-row-h: ${CLIP_ROW_H}px;
+  /* 폭 손잡이(absolute)의 기준 상자다. */
+  position: relative;
   flex: none;
   width: ${HEADER_W}px;
+  /* 좁은 창에서도 막대 영역이 절반은 남아야 시간축을 읽을 수 있다. */
+  max-width: 50%;
   border-right: 1px solid var(--border);
   background: var(--surface);
+}
+
+/*
+ * 머리 열의 폭 손잡이. 오른쪽 테두리를 걸치는 투명한 세로 띠다.
+ * 보이는 것은 호버 / 포커스 때의 2px 선뿐이다 (app.css .mm-dock-wresizer 와 같은 규칙).
+ * 눈금자 칸(sticky, z-index 2)보다 위에 있어야 맨 위에서도 잡힌다.
+ */
+.tl__head-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 3;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.tl__head-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+
+.tl__head-resizer:hover::after,
+.tl__head-resizer:focus-visible::after {
+  background: var(--accent);
 }
 
 /*
@@ -188,8 +230,6 @@ const TIMELINE_CSS = `
   color: var(--text);
   font-size: var(--fs-xs);
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -227,10 +267,6 @@ const TIMELINE_CSS = `
   text-align: left;
 }
 
-.tl__clip {
-  height: ${CLIP_ROW_H}px;
-}
-
 .tl__row:hover {
   background: var(--surface-hover);
   color: var(--text);
@@ -249,12 +285,6 @@ const TIMELINE_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 숨긴 레이어는 클립 막대와 같은 규칙으로 흐리게 + 취소선이다. */
-.tl__row.is-hidden .tl__row-name {
-  color: var(--text-faint);
-  text-decoration: line-through;
 }
 
 .tl__row-count {
@@ -338,6 +368,14 @@ interface ClipDrag {
   /** 누른 지점의 프레임(소수). 델타 계산 기준이다. */
   startFrame: number
   /**
+   * 누른 순간의 시간축 배율. 끄는 동안 이 배율로 잰다.
+   *
+   * 끝 너머로 끌면 문서가 늘고, 전체 맞춤에서는 그만큼 한 프레임의 폭이 줄어든다.
+   * 지금 배율로 재면 손이 멈춰 있어도 같은 자리가 더 뒤 프레임이 되어, 막대가
+   * 스스로 달아나며 문서를 계속 늘인다.
+   */
+  pxPerFrame: number
+  /**
    * 아직 구간이 없는 줄을 누른 상태.
    *
    * 그 줄의 막대는 폭 전체라서 누르기만 해도 잡힌다. 누른 즉시 구간을 만들면
@@ -345,8 +383,12 @@ interface ClipDrag {
    * 움직였을 때만 만든다.
    */
   pending: boolean
-  items: { layerId: string; start: number; end: number }[]
+  items: { layerId: string; start: number; end: number; srcStart?: number; srcEnd?: number }[]
   applied: number
+  /** 끌기를 시작할 때의 문서 길이. 끝 너머로 끌었다가 되돌아오면 이 길이로 돌아온다. */
+  baseDuration: number
+  /** 통째로 옮기는 동안 지금까지 시계에 더한 양. 다음 이동은 차이만 더한다. */
+  shifted: number
   /** 이 드래그 한 번을 실행취소 한 칸으로 묶는 열쇠. */
   key: string
 }
@@ -359,6 +401,17 @@ function PlayheadReadout(): ReactNode {
   return <span className="tl__frame">f{frame}</span>
 }
 
+/** 머리 열(레이어 목록)과 막대 영역 사이의 폭 손잡이. */
+function HeadResizer({ handleProps }: { handleProps: ResizableHandleProps }): ReactNode {
+  return (
+    <div
+      className="tl__head-resizer"
+      title="끌어서 레이어 열의 폭을 바꿉니다. 두 번 누르면 기본 폭으로 돌아갑니다."
+      {...handleProps}
+    />
+  )
+}
+
 export function Timeline(): ReactNode {
   const layers = useDocumentStore((s) => s.doc.layers)
   const timeline = useDocumentStore((s) => s.doc.timeline)
@@ -367,6 +420,10 @@ export function Timeline(): ReactNode {
   const removeKeyframes = useDocumentStore((s) => s.removeKeyframes)
   const moveKeyframe = useDocumentStore((s) => s.moveKeyframe)
   const setLayerRanges = useDocumentStore((s) => s.setLayerRanges)
+  // 파형은 뒤늦게 준비된다. 준비되면 다시 그린다.
+  const waveRevision = useSyncExternalStore(waveformStore.subscribe, waveformStore.getRevision)
+  const splitLayersAt = useDocumentStore((s) => s.splitLayersAt)
+  const assets = useDocumentStore((s) => s.doc.assets)
 
   const selectedLayerId = useUiStore((s) => s.selectedLayerId)
   const setPlayheadFrame = useUiStore((s) => s.setPlayheadFrame)
@@ -445,8 +502,8 @@ export function Timeline(): ReactNode {
    */
   const clips: ClipRow[] = useMemo(() => {
     const rows = buildLayerRows(layers, new Set(collapsedFolderIds))
-    return buildClipRows(rows, duration)
-  }, [layers, collapsedFolderIds, duration])
+    return buildClipRows(rows, duration, { assets, fps: timeline.fps })
+  }, [layers, collapsedFolderIds, duration, assets, timeline.fps])
 
   const clipOrder = useMemo(() => clips.map((c) => c.layerId), [clips])
 
@@ -479,6 +536,24 @@ export function Timeline(): ReactNode {
   // -------------------------------------------------------------------------
 
   const rootRef = useRef<HTMLDivElement | null>(null)
+
+  // 머리 열(레이어 목록)의 폭. 막대 영역은 남는 폭을 ResizeObserver 로 재므로
+  // 여기서 폭만 바꾸면 눈금과 막대가 알아서 다시 그려진다.
+  const headResize = useResizable({
+    storageKey: HEADER_W_STORAGE_KEY,
+    axis: 'x',
+    grow: 1,
+    min: HEADER_MIN_W,
+    max: () => {
+      const total = rootRef.current?.clientWidth ?? 0
+      return total > 0 ? Math.min(HEADER_MAX_W, total - HEADER_KEEP_BODY) : HEADER_MAX_W
+    },
+    measure: () =>
+      rootRef.current?.querySelector('.tl__head')?.getBoundingClientRect().width ?? HEADER_W,
+    label: '레이어 열 폭 조절',
+  })
+  const headStyle =
+    headResize.size !== null ? { width: `${Math.round(headResize.size)}px` } : undefined
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
 
@@ -583,10 +658,12 @@ export function Timeline(): ReactNode {
       selectedLayerIds: activeLayerIds,
       hoveredLayerId: hoveredLayerRef.current,
       drop,
+      waveformOf: getWaveform,
       loopMode: timeline.loop.mode,
       scrollY: mainElRef.current?.scrollTop ?? 0,
     })
   }, [
+    waveRevision,
     geo,
     clips,
     model,
@@ -825,9 +902,24 @@ export function Timeline(): ReactNode {
 
   /** 클립 막대를 옮긴다. 값 규칙은 timelineDraw 의 resolveClipDrag 한 곳에만 있다. */
   function applyClipDelta(drag: ClipDrag, delta: number): void {
-    const entries = resolveClipDrag(drag.part, drag.items, delta, duration - 1)
+    // 영상 편집에서는 끝 너머로 끌 수 있다. 스토어가 문서를 그만큼 늘인다 (setLayerRanges).
+    const reach = drag.part !== 'start' && layers.some(isMediaLayer) ? FRAMES_MAX - 1 : duration - 1
+    const entries = resolveClipDrag(drag.part, drag.items, delta, reach)
     if (entries.length === 0) return
-    setLayerRanges(entries, '구간 변경', { coalesceKey: drag.key })
+    /*
+     * 통째로 옮길 때는 시계도 같이 민다 (core/clock.ts). 끝에 닿으면 막대가 멈추므로
+     * 손이 간 거리가 아니라 막대가 실제로 간 거리를 쓴다. 스토어에는 지난번과의
+     * 차이만 넘긴다. 스토어가 받은 값을 그대로 더하기 때문이다.
+     */
+    const first = drag.items[0]
+    const moved = drag.part === 'body' && first ? (entries[0]?.inFrame ?? first.start) - first.start : 0
+    const shift = moved - drag.shifted
+    setLayerRanges(
+      shift !== 0 ? entries.map((entry) => ({ ...entry, shift })) : entries,
+      '구간 변경',
+      { coalesceKey: drag.key, baseDuration: drag.baseDuration },
+    )
+    drag.shifted = moved
     drag.applied = delta
   }
 
@@ -890,13 +982,22 @@ export function Timeline(): ReactNode {
         kind: 'clip',
         pointerId: e.pointerId,
         part: hit.part,
+        baseDuration: duration,
         startFrame: xToFrame(x, geo.axis),
+        pxPerFrame: geo.axis.pxPerFrame,
         pending,
         // 양끝을 잡는 것은 구간이 없는 줄에서도 바로 뜻이 있다. 거기서 구간이 생긴다.
         items: (hit.part === 'body' && explicitGroup.length > 0 ? explicitGroup : group).map(
-          (c) => ({ layerId: c.layerId, start: c.start, end: c.end }),
+          (c) => ({
+            layerId: c.layerId,
+            start: c.start,
+            end: c.end,
+            ...(c.srcStart !== undefined ? { srcStart: c.srcStart } : {}),
+            ...(c.srcEnd !== undefined ? { srcEnd: c.srcEnd } : {}),
+          }),
         ),
         applied: 0,
+        shifted: 0,
         key: `clipDrag:${dragSeq.current}`,
       }
       return
@@ -978,7 +1079,10 @@ export function Timeline(): ReactNode {
     }
 
     const noSnap = e.ctrlKey || e.metaKey
-    const raw = xToFrame(x, geo.axis) - drag.startFrame
+    // 클립은 누른 순간의 배율로 잰다 (ClipDrag.pxPerFrame). 스크롤은 지금 것을 따른다.
+    const raw =
+      xToFrame(x, drag.kind === 'clip' ? { ...geo.axis, pxPerFrame: drag.pxPerFrame } : geo.axis) -
+      drag.startFrame
 
     if (drag.kind === 'clip') {
       /*
@@ -1001,7 +1105,14 @@ export function Timeline(): ReactNode {
         }))
         drag.pending = false
         drag.startFrame = xToFrame(x, geo.axis)
+        drag.pxPerFrame = geo.axis.pxPerFrame
         drag.applied = 0
+        /*
+         * 구간이 없던 줄의 시계는 0프레임에서 시작한다. 구간을 만든 자리까지를 이미
+         * 옮긴 거리로 쳐서 시계를 함께 민다 (dropRangesAt 과 같은 규칙). 빠뜨리면
+         * 뒤쪽에 놓은 자막의 등장 모션이 구간이 시작하기도 전에 끝나 있다.
+         */
+        drag.shifted = -start
         applyClipDelta(drag, 0)
         return
       }
@@ -1055,7 +1166,15 @@ export function Timeline(): ReactNode {
     const span = Math.min(defaultRangeFrames(duration), last + 1)
     const start = clamp(playheadRef.current, 0, Math.max(0, last - span + 1))
     setLayerRanges(
-      [{ layerId: row.layerId, inFrame: start, outFrame: Math.min(last, start + span - 1) }],
+      [
+        {
+          layerId: row.layerId,
+          inFrame: start,
+          outFrame: Math.min(last, start + span - 1),
+          // 시계도 구간의 시작으로 민다 (끌어서 만들 때와 같다).
+          ...(start !== 0 ? { shift: start } : {}),
+        },
+      ],
       '구간 만들기',
     )
   }
@@ -1121,6 +1240,17 @@ export function Timeline(): ReactNode {
     clearSelection()
   }
 
+  /** 재생 헤드에서 자른다. 영상 편집의 자르기다. */
+  function cutAtPlayhead(): void {
+    const at = editFrame()
+    const { layerIds: made } = splitLayersAt(rangeTargets, at)
+    setNotice(
+      made.length === 0
+        ? '재생 헤드가 고른 레이어의 구간 안쪽에 있어야 자를 수 있습니다.'
+        : `${made.length}장을 f${at} 에서 잘랐습니다.`,
+    )
+  }
+
   function doSplit(): void {
     if (rangeTargets.length < 2) {
       setNotice('레이어를 두 장 이상 고르세요. Ctrl 클릭으로 여러 장을 고릅니다.')
@@ -1162,6 +1292,12 @@ export function Timeline(): ReactNode {
         if (rangeTargets.length === 0) return
         e.preventDefault()
         setRangeEnd(rangeTargets, editFrame())
+        return
+      case 's':
+      case 'S':
+        if (e.ctrlKey || e.metaKey || e.altKey || rangeTargets.length === 0) return
+        e.preventDefault()
+        cutAtPlayhead()
         return
       case 'Delete':
       case 'Backspace':
@@ -1219,9 +1355,16 @@ export function Timeline(): ReactNode {
           {TIMELINE_CSS}
         </style>
         <div className="tl__bar">
-          <span className="tl__title">타임라인</span>
+          <PlayControls />
         </div>
-        <p className="tl__empty">이미지나 도형을 넣으면 레이어가 여기에 줄로 나타납니다.</p>
+        {/* 비어 있어도 머리 칸은 둔다. [이미지] [도형] 추가 버튼이 거기 있다. */}
+        <div className="tl__main">
+          <div className="tl__head" style={headStyle}>
+            <LayerPanel />
+            <HeadResizer handleProps={headResize.handleProps} />
+          </div>
+          <p className="tl__empty">이미지, 영상, 도형을 넣으면 레이어가 여기에 줄로 나타납니다.</p>
+        </div>
       </div>
     )
   }
@@ -1238,7 +1381,8 @@ export function Timeline(): ReactNode {
       </style>
 
       <div className="tl__bar">
-        <span className="tl__title">타임라인</span>
+        {/* 재생은 시간축 바로 옆에 둔다. 예전에는 미리보기 아래의 따로 떨어진 줄이었다. */}
+        <PlayControls />
         <PlayheadReadout />
 
         <div className="tl__group" role="group" aria-label="구간">
@@ -1259,6 +1403,15 @@ export function Timeline(): ReactNode {
             title="고른 레이어가 재생 헤드까지만 보입니다 ( ] )"
           >
             끝 ]
+          </button>
+          <button
+            type="button"
+            className="mm-btn"
+            onClick={cutAtPlayhead}
+            disabled={rangeTargets.length === 0}
+            title="고른 레이어를 재생 헤드에서 둘로 자릅니다 ( S ). 자른 자리에서 그림과 움직임은 그대로 이어집니다."
+          >
+            자르기
           </button>
           <button
             type="button"
@@ -1345,33 +1498,13 @@ export function Timeline(): ReactNode {
       </div>
 
       <div className="tl__main" ref={setMainEl}>
-        <div className="tl__head" style={{ minHeight: `${contentH}px` }}>
-          <div className="tl__head-top">레이어</div>
-
-          {clips.map((row) => (
-            <button
-              key={row.layerId}
-              type="button"
-              className={`tl__row tl__clip${row.visible ? '' : ' is-hidden'}`}
-              style={{ paddingLeft: `${12 + Math.min(4, row.depth) * 10}px` }}
-              aria-pressed={activeLayerIds.has(row.layerId)}
-              title={
-                row.explicit
-                  ? `${row.name} · ${row.start}~${row.end} 프레임에만 보입니다`
-                  : `${row.name} · 처음부터 끝까지 보입니다. 막대 양끝을 끌면 구간이 생깁니다.`
-              }
-              onClick={(e) => {
-                const mode: LayerSelectMode =
-                  e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'replace'
-                selectLayer(row.layerId, mode, clipOrder)
-              }}
-            >
-              <span className="tl__row-name">{row.name}</span>
-              <span className="tl__row-count" aria-hidden="true">
-                {row.explicit ? `${row.start}-${row.end}` : '전체'}
-              </span>
-            </button>
-          ))}
+        <div className="tl__head" style={{ ...headStyle, minHeight: `${contentH}px` }}>
+          <HeadResizer handleProps={headResize.handleProps} />
+          {/*
+            머리 열의 위층은 레이어 목록 그 자체다. 줄 순서와 접힘은 오른쪽 캔버스의
+            클립 줄과 같은 계산(buildLayerRows)에서 나오므로 한 줄씩 정확히 맞는다.
+          */}
+          <LayerPanel />
 
           {trackCount > 0 && model ? (
             <>
@@ -1431,8 +1564,11 @@ export function Timeline(): ReactNode {
           onSelect={(layerId, additive) =>
             selectLayer(layerId, additive ? 'toggle' : 'replace', clipOrder)
           }
-          onSetRange={(layerId, start, end) => {
-            setLayerRanges([{ layerId, inFrame: start, outFrame: end }], '구간 변경')
+          onSetRange={(layerId, start, end, shift) => {
+            setLayerRanges(
+              [{ layerId, inFrame: start, outFrame: end, ...(shift ? { shift } : {}) }],
+              '구간 변경',
+            )
           }}
           onClearRange={(layerId) => clearRanges([layerId])}
           onGoToFrame={(frame) => {

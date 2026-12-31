@@ -7,10 +7,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 // 전역 DragEvent 와 이름이 겹치므로 별칭을 쓴다.
 import type { DragEvent as ReactDragEvent } from 'react'
 
-import { useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore } from '@/state/layerUi.ts'
+import { importFileToDocument } from '@/media/importFile.ts'
+import { livePlayheadFrame } from '@/ui/canvas/livePlayhead.ts'
 
-import { importFromDataTransfer, importImageFile } from './index.ts'
+import { importFromDataTransfer } from './index.ts'
 import { toErrorMessage } from './decode.ts'
 
 export interface DropTargetProps {
@@ -107,20 +108,15 @@ export function useImageDrop(): UseImageDropResult {
     // 순서대로 처리한다. 병렬로 돌리면 레이어 쌓이는 순서가 파일 순서와 어긋난다.
     for (const file of files) {
       try {
-        const imported = await importImageFile(file)
-        if (imported.warning) warnings.push(`${imported.name}: ${imported.warning}`)
-
-        const { layerId } = useDocumentStore.getState().addImage({
-          name: imported.name,
-          bitmap: imported.bitmap,
-          hasAlpha: imported.hasAlpha,
-        })
+        // 그림, 영상, 소리가 같은 길로 들어간다 (media/importFile.ts).
+        const { layerId, warning } = await importFileToDocument(file, livePlayheadFrame())
+        if (warning) warnings.push(`${file.name || '파일'}: ${warning}`)
         // 방금 넣은 레이어로 선택을 옮겨야 인스펙터가 바로 그 레이어를 가리킨다.
         // 선택의 정본은 layerUi 다. ui.selectLayer 만 부르면(미러만 갱신) 두 번째
         // 드롭부터 레이어 패널은 앞 장을, 인스펙터는 새 장을 가리켜 대상이 갈라진다.
         useLayerUiStore.getState().setSelectedLayerIds([layerId], layerId)
       } catch (err) {
-        const label = file.name || '이미지'
+        const label = file.name || '파일'
         errors.push(`${label}: ${toErrorMessage(err)}`)
       }
     }

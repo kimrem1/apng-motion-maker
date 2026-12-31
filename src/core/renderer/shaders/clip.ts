@@ -16,11 +16,13 @@ precision highp float;
 
 uniform sampler2D u_image;   // 자를 레이어 (premultiplied)
 uniform sampler2D u_mask;    // 밑판. 알파만 쓴다
+uniform float u_invert;      // 1 이면 밑판 바깥에서만 보인다
 
 in vec2 v_uv;
 out vec4 fragColor;
 
 void main() {
-  fragColor = texture(u_image, v_uv) * texture(u_mask, v_uv).a;
+  float m = texture(u_mask, v_uv).a;
+  fragColor = texture(u_image, v_uv) * mix(m, 1.0 - m, u_invert);
 }
 `

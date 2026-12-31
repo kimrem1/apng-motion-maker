@@ -7,6 +7,8 @@
  */
 
 import { assetRegistry } from '@/state/assets.ts'
+import { mediaStore } from '@/state/mediaStore.ts'
+import { isMediaAsset } from '@/core/media.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { advanceIdCounter, maxIdOrdinal } from '@/core/factory.ts'
 import { bitmapFromImageData, bleedEdgeColors, readPixels } from '@/imageprep/bgRemove.ts'
@@ -64,6 +66,14 @@ function isAbort(err: unknown): boolean {
  * 종류는 타입만 봐서는 알 수 없다. 우리 바이트는 언제나 일반 ArrayBuffer 다.
  */
 function toBlobPart(bytes: Uint8Array): ArrayBuffer {
+  // 버퍼 전체를 가리키는 배열은 복사하지 않는다. 수백 MB 짜리 영상을 한 번 더 들지 않는다.
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer
+  }
   return bytes.slice().buffer as ArrayBuffer
 }
 
@@ -170,6 +180,12 @@ export async function collectBundle(): Promise<ProjectBundle> {
 
   // 문서의 에셋 순서대로 넣는다. 같은 문서가 항상 같은 파일이 되도록.
   for (const ref of doc.assets) {
+    // 영상과 소리는 원본 파일을 그대로 넣는다.
+    if (isMediaAsset(ref)) {
+      const blob = mediaStore.get(ref.id)
+      if (blob) assets.set(ref.id, new Uint8Array(await blob.arrayBuffer()))
+      continue
+    }
     const bitmap = assetRegistry.get(ref.id)
     if (!bitmap) continue
     assets.set(ref.id, await bitmapToPng(bitmap))
@@ -191,11 +207,22 @@ export interface ApplyBundleResult {
 export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleResult> {
   const missingAssetIds: string[] = []
   const decoded = new Map<string, ImageBitmap>()
+  const media = new Map<string, Blob>()
 
   for (const ref of bundle.doc.assets) {
+    const held = isMediaAsset(ref) ? bundle.media?.get(ref.id) : undefined
+    if (held && held.size > 0) {
+      // 파일 객체 그대로 온 원본. 종류가 비어 있으면 문서에 적힌 것을 붙인다.
+      media.set(ref.id, held.type ? held : new Blob([held], { type: ref.mime ?? '' }))
+      continue
+    }
     const png = bundle.assets.get(ref.id)
     if (!png || png.length === 0) {
       missingAssetIds.push(ref.id)
+      continue
+    }
+    if (isMediaAsset(ref)) {
+      media.set(ref.id, new Blob([toBlobPart(png)], { type: ref.mime ?? '' }))
       continue
     }
     try {
@@ -217,6 +244,7 @@ export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleRes
 
   const previous = useDocumentStore.getState().doc
   for (const [id, bitmap] of decoded) assetRegistry.set(id, bitmap)
+  for (const [id, blob] of media) mediaStore.set(id, blob)
 
   reserveIdCounter(bundle.doc)
   useDocumentStore.getState().replaceDocument(bundle.doc)
@@ -233,12 +261,30 @@ export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleRes
   // 이전 문서에만 있던 픽셀을 놓아준다. 안 하면 파일을 열 때마다 메모리가 쌓인다.
   const keep = new Set(bundle.doc.assets.map((a) => a.id))
   for (const ref of previous.assets) {
-    if (!keep.has(ref.id)) assetRegistry.delete(ref.id)
+    if (keep.has(ref.id)) continue
+    assetRegistry.delete(ref.id)
+    mediaStore.delete(ref.id)
+  }
+  /*
+   * 직전 문서의 에셋 목록에 없던 원본도 거둔다. 레이어를 지우면 에셋은 문서에서 빠지지만
+   * 원본은 실행취소를 위해 남는다. 문서를 통째로 갈면 실행취소도 비워지므로 더는 쓸 일이
+   * 없다. 안 지우면 수백 MB 짜리 영상이 세션 내내 메모리에 남는다.
+   */
+  for (const id of mediaStore.ids()) {
+    if (!keep.has(id)) mediaStore.delete(id)
+  }
+  // id 는 같은데 종류가 바뀐 경우. 옛 문서의 그림이 새 문서의 영상 자리에 남으면 안 된다.
+  for (const ref of bundle.doc.assets) {
+    if (isMediaAsset(ref)) assetRegistry.delete(ref.id)
+    else mediaStore.delete(ref.id)
   }
 
   // 복원하지 못한 id 의 옛 픽셀도 버린다. id 만 같고 내용이 다른 그림이
   // 남아 있으면 빈 자리보다 나쁘다. 엉뚱한 이미지가 그려진다.
-  for (const id of missingAssetIds) assetRegistry.delete(id)
+  for (const id of missingAssetIds) {
+    assetRegistry.delete(id)
+    mediaStore.delete(id)
+  }
 
   return { missingAssetIds }
 }

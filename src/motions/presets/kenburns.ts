@@ -156,7 +156,7 @@ const kbZoomToPoint: MotionPreset = {
 const parallaxDual: MotionPreset = {
   id: 'parallax.dual',
   label: '깊이감 흔들기',
-  hint: '뒤쪽과 앞쪽이 서로 다르게 움직여 입체로 보인다.',
+  hint: '크게 키운 채 좌우로 천천히 흐른다. 앞에 다른 그림을 두면 입체로 보인다.',
   category: 'kenburns',
   tags: ['kenburns', 'move'],
   loopSafe: 'seamless',
@@ -199,7 +199,8 @@ const parallaxDual: MotionPreset = {
     if ((ctx.layerCount ?? 1) < 2) {
       notices.push({
         code: 'needsSecondLayer',
-        message: '사진이 한 장이라 뒤쪽만 움직입니다. 앞쪽에 놓을 그림을 한 장 더 올려 보세요.',
+        message:
+          '고른 그림이 뒤쪽 배경처럼 움직입니다. 앞에 놓을 그림을 한 장 더 올리면 깊이감이 납니다.',
       })
     }
 

@@ -25,6 +25,12 @@ const KIND_OPTIONS: readonly SelectOption<ShapeKind>[] = SHAPE_KIND_LIST.map((ki
   label: SHAPE_KIND_LABELS[kind],
 }))
 
+const FILL_OPTIONS: readonly SelectOption<'solid' | 'linear' | 'radial'>[] = [
+  { value: 'solid', label: '단색' },
+  { value: 'linear', label: '그라디언트 (직선)' },
+  { value: 'radial', label: '그라디언트 (원형)' },
+]
+
 export function ShapeSection({ layer }: { layer: Layer }) {
   const setShapeSpec = useDocumentStore((s) => s.setShapeSpec)
   const shape = layer.shape
@@ -51,6 +57,11 @@ export function ShapeSection({ layer }: { layer: Layer }) {
   const alphaHex = /^#[0-9a-f]{8}$/i.test(shape.color.trim())
     ? shape.color.trim().slice(7).toLowerCase()
     : 'ff'
+
+  const endAlphaHex =
+    shape.gradient && /^#[0-9a-f]{8}$/i.test(shape.gradient.color.trim())
+      ? shape.gradient.color.trim().slice(7).toLowerCase()
+      : 'ff'
 
   return (
     <section className="mm-section" aria-labelledby="mm-sec-shape">
@@ -82,6 +93,87 @@ export function ShapeSection({ layer }: { layer: Layer }) {
             />
           </div>
         </div>
+
+        <SelectField
+          label="채우기"
+          value={shape.gradient ? shape.gradient.type : 'solid'}
+          options={FILL_OPTIONS}
+          ariaLabel="도형 채우기 방식"
+          onChange={(v) =>
+            setShapeSpec(layer.id, {
+              gradient:
+                v === 'solid'
+                  ? undefined
+                  : {
+                      type: v,
+                      // 처음 켤 때는 같은 색의 투명으로 간다. 가장 흔한 쓰임(끝이 사라지는 띠)이다.
+                      color: shape.gradient?.color ?? `${toHex6(shape.color)}00`,
+                      angle: shape.gradient?.angle ?? 90,
+                    },
+            })
+          }
+        />
+        {shape.gradient ? (
+          <>
+            <div className="mm-field mm-field-inline">
+              <label className="mm-field-label" htmlFor="mm-shape-fill2">
+                끝 색
+              </label>
+              <div className="mm-field-control mm-color-row">
+                <span className="mm-field-hint">{toHex6(shape.gradient.color)}</span>
+                <input
+                  id="mm-shape-fill2"
+                  className="mm-color"
+                  type="color"
+                  value={toHex6(shape.gradient.color)}
+                  aria-label="그라디언트 끝 색"
+                  onChange={(e) =>
+                    setShapeSpec(layer.id, {
+                      gradient: { ...shape.gradient!, color: `${e.target.value}${endAlphaHex}` },
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <div className="mm-row-2">
+              <NumberField
+                label="끝 불투명도"
+                value={Math.round((parseInt(endAlphaHex, 16) / 255) * 100)}
+                min={0}
+                max={100}
+                step={1}
+                suffix="%"
+                onChange={(v) => {
+                  const a = Math.round((Math.min(100, Math.max(0, v)) / 100) * 255)
+                  setShapeSpec(layer.id, {
+                    gradient: {
+                      ...shape.gradient!,
+                      color: `${toHex6(shape.gradient!.color)}${a.toString(16).padStart(2, '0')}`,
+                    },
+                  })
+                }}
+              />
+              {shape.gradient.type === 'linear' ? (
+                <NumberField
+                  label="방향"
+                  value={shape.gradient.angle}
+                  min={0}
+                  max={360}
+                  step={1}
+                  suffix="도"
+                  onChange={(angle) =>
+                    setShapeSpec(layer.id, { gradient: { ...shape.gradient!, angle } })
+                  }
+                />
+              ) : null}
+            </div>
+            <p className="mm-lyr-note">
+              {shape.gradient.type === 'linear'
+                ? '0도는 왼쪽에서 오른쪽, 90도는 위에서 아래로 넘어갑니다.'
+                : '가운데의 색에서 가장자리의 끝 색으로 넘어갑니다.'}
+            </p>
+          </>
+        ) : null}
 
         <div className="mm-row-2">
           <NumberField

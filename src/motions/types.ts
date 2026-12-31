@@ -210,6 +210,13 @@ export interface EmitContext {
   seed: number
   /** 현재 문서의 레이어 수. 두 장이 필요한 프리셋이 부족을 알리는 데 쓴다. 생략하면 1. */
   layerCount?: number
+  /**
+   * 한 주기의 천장(프레임). 없으면 MOTION_FRAMES_MAX 다.
+   *
+   * 길이를 못박은 문서나 자기 시계를 가진 레이어에 앉힐 때만 넘어온다. 그때는 천장이
+   * "이 레이어의 길이" 라서 120 프레임을 넘을 수 있다 (motions/apply.ts).
+   */
+  spanMax?: number
 }
 
 export interface MotionPreset {

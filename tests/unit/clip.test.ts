@@ -59,6 +59,13 @@ const F = (id: string, clipToBelow?: boolean, folderId?: string) => ({
 })
 
 describe('밑판 찾기', () => {
+  it('소리 레이어는 밑판이 되지 못하고 그 아래 그림이 밑판이 된다', () => {
+    const sound = { ...L(), audio: true, visible: false }
+    expect(clipBaseIndexes([L(), sound, L(true)])).toEqual([-1, -1, 0])
+    // 아래에 소리뿐이면 밑판이 없다. 자르기를 켜도 그림은 그대로 보인다.
+    expect(clipBaseIndexes([{ ...L(), audio: true, visible: false }, L(true)])).toEqual([-1, -1])
+  })
+
   it('자르지 않으면 밑판이 없다', () => {
     expect(clipBaseIndexes([L(), L(), L()])).toEqual([-1, -1, -1])
   })

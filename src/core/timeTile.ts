@@ -72,11 +72,26 @@ export function tileTrack(source: Track, cycle: number, offsets: readonly number
      * 몰아넣는 wipe.ts 의 lastFrame 과 같은 규칙이다.
      */
     const limit = r === reps - 1 || closed || step !== 0 ? to : to - 1
-    for (const key of source.keys) {
+    for (let i = 0; i < source.keys.length; i += 1) {
+      const key = source.keys[i]!
       const f = Math.min(from + Math.round((key.f * width) / cycle), limit)
       const prev = keys[keys.length - 1]
       // 이음새에서 겹친다. 앞 주기가 만든 키를 남긴다.
-      if (prev !== undefined && f <= prev.f) continue
+      if (prev !== undefined && f <= prev.f) {
+        /*
+         * 남긴 키는 앞 주기의 마지막 키라 "다음 구간을 어떻게 갈지" 가 비어 있다.
+         * 그대로 두면 둘째 주기부터 첫 구간이 기본 곡선으로 계산되어 첫 바퀴와 출발이
+         * 달라진다. 새 주기의 첫 키가 가진 나가는 쪽 정보를 옮겨 준다.
+         */
+        if (i === 0 && r > 0) {
+          prev.interp = key.interp
+          if (key.out) prev.out = key.out
+          else delete prev.out
+          if (key.spring) prev.spring = key.spring
+          else delete prev.spring
+        }
+        continue
+      }
       keys.push({ ...key, f, v: key.v + step * r })
     }
   }

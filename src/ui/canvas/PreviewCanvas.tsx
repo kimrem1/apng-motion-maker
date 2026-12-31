@@ -2,7 +2,7 @@
  * 프리뷰 스테이지.
  *
  * 캔버스의 드로잉 버퍼는 항상 내보내기 해상도다(useRenderer.ts). 여기서는 표시 크기만
- * CSS 로 계산한다. 축소는 하되 확대는 하지 않는다(zoom 이 'fit' 일 때).
+ * CSS 로 계산한다. zoom 이 'fit' 이면 미리보기 영역에 꽉 차게 줄이거나 키운다.
  *
  * 체커보드는 테마와 무관하게 중립 회색 2톤 고정이다.
  * 다크에서 검은 체커보드를 쓰면 어두운 이미지의 투명 영역이 안 보인다.
@@ -31,6 +31,15 @@ const PREVIEW_CSS = `
   min-height: 0;
   padding: var(--sp-5);
   overflow: auto;
+}
+
+/*
+ * 맞춤일 때는 넘칠 일이 없으므로 스크롤바를 아예 두지 않는다. 영역 높이가 바뀌는
+ * 순간(알림 줄이 뜨거나 타임라인을 끌 때) 새 배율이 잡히기 전 한 프레임 동안
+ * 스크롤바가 번쩍였다 사라지는 것을 막는다.
+ */
+.preview__stage.is-fit {
+  overflow: hidden;
 }
 
 /* margin auto 로 가운데를 잡는다. align-items:center 는 넘칠 때 위쪽이 잘린다. */
@@ -182,9 +191,20 @@ export function PreviewCanvas({ emptyState }: PreviewCanvasProps): ReactNode {
     return () => ro.disconnect()
   }, [])
 
-  // 'fit' 은 축소만 한다. 1 을 넘기지 않는다.
-  const measured = stageW > 0 && stageH > 0
-  const fitScale = measured ? Math.min(1, stageW / canvasW, stageH / canvasH) : 1
+  /*
+   * 'fit' 은 영역에 꽉 차게 맞춘다. 작은 캔버스는 키우고 큰 캔버스는 줄인다.
+   *
+   * 예전에는 1 을 넘기지 않았다(축소만). 그러면 200x160 같은 작은 스티커는 넓은
+   * 화면 한가운데 우표만 하게 떠서 '맞춤' 을 눌러도 아무 일이 없는 것처럼 보였다.
+   * 픽셀 그대로 보고 싶을 때는 100% 가 따로 있다.
+   *
+   * 영역 크기는 내림해서 쓴다. 소수점 폭을 그대로 쓰면 반올림한 표시 크기가 영역을
+   * 1px 넘어 스크롤바가 생기고, 그 스크롤바가 영역을 줄여 배율이 다시 흔들린다.
+   */
+  const measured = stageW >= 1 && stageH >= 1
+  const fitScale = measured
+    ? Math.min(Math.floor(stageW) / canvasW, Math.floor(stageH) / canvasH)
+    : 1
   const scale = zoom === 'fit' ? fitScale : zoom
   const dispW = Math.max(1, Math.round(canvasW * scale))
   const dispH = Math.max(1, Math.round(canvasH * scale))
@@ -206,9 +226,9 @@ export function PreviewCanvas({ emptyState }: PreviewCanvasProps): ReactNode {
       <div className="preview__empty">
         {emptyState ?? (
           <div className="preview__notice">
-            <p className="preview__notice-title">이미지를 여기에 끌어다 놓으세요</p>
+            <p className="preview__notice-title">이미지나 영상을 여기에 끌어다 놓으세요</p>
             <p className="preview__notice-body">
-              PNG, JPG, WebP, GIF 를 올릴 수 있습니다. 붙여넣기(Ctrl+V)도 됩니다.
+              그림, 영상, 소리 파일을 올릴 수 있습니다. 이미지는 붙여넣기(Ctrl+V)도 됩니다.
             </p>
           </div>
         )}
@@ -229,7 +249,7 @@ export function PreviewCanvas({ emptyState }: PreviewCanvasProps): ReactNode {
         {PREVIEW_CSS}
       </style>
 
-      <div className="preview__stage" ref={stageRef}>
+      <div className={zoom === 'fit' ? 'preview__stage is-fit' : 'preview__stage'} ref={stageRef}>
         {content}
       </div>
 

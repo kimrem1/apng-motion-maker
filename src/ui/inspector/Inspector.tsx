@@ -1,14 +1,25 @@
 /**
  * 우측 인스펙터.
  *
- * 캔버스 / 레이어 / 반복 세 섹션을 만든다. 이펙트 섹션과 이음새 검사는 별도 조각이다.
+ * 고른 레이어의 속성만 다룬다. 탭 넷(변형 / 모션 / 효과 / 다듬기)으로 나뉜다.
+ * 예전에는 열 개 남짓한 섹션이 한 줄로 길게 이어져, 효과 하나를 고치려면 화면
+ * 두세 장을 내려가야 했다.
+ *
+ * 캔버스와 반복 섹션도 여기서 만들지만 여기에 그리지 않는다. 문서 전체의 설정이라
+ * 상단 바의 문서 설정(shell/DocSettings.tsx)이 가져다 쓴다.
+ *
  * 내부 단위와 UI 단위가 다른 값이 둘 있다.
  *   크기: 내부 배율(1.0) <-> UI 퍼센트(100)
  *   불투명도: 내부 0~1 <-> UI 0~100
  * 변환은 이 파일 안에서만 한다. 스토어에는 항상 내부 단위로 쓴다.
  */
 
-import { useRef, useState } from 'react'
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 
 import {
   CANVAS_MAX,
@@ -22,6 +33,7 @@ import {
   type RevealMode,
 } from '@/core/types.ts'
 import { REVEAL_LIMITS, REVEAL_MODE_LABELS, REVEAL_SLATS_LABELS } from '@/core/reveal.ts'
+import { hasMediaLayers } from '@/core/media.ts'
 import { isAnimated, readStaticValue, useDocumentStore } from '@/state/document.ts'
 import { AnimateToggle } from '@/ui/inspector/AnimateToggle.tsx'
 import { EffectStack } from '@/ui/effects/EffectStack.tsx'
@@ -29,10 +41,14 @@ import { LayerProperties } from '@/ui/layers/LayerProperties.tsx'
 import { PrepPanel } from '@/ui/prep/PrepPanel.tsx'
 import { TextSection } from './TextSection.tsx'
 import { ParticleSection } from './ParticleSection.tsx'
+import { MediaSection } from './MediaSection.tsx'
+import { RepeatSection } from './RepeatSection.tsx'
+import { canRepeat } from '@/core/repeat.ts'
 import { CharAnimSection } from './CharAnimSection.tsx'
 import { MotionSpeedSection, MotionTransferSection } from './MotionTransferSection.tsx'
 import { ShapeSection } from '@/ui/inspector/ShapeSection.tsx'
 import { useUiStore } from '@/state/ui.ts'
+import { useResizable } from '@/ui/shell/useResizable.ts'
 import { useEditFrame } from './useEditFrame.ts'
 import { AnchorGrid, anchorLabelOf } from '@/ui/widgets/AnchorGrid.tsx'
 import { NumberField, SelectField, TextField, ToggleField, type SelectOption } from '@/ui/widgets/Field.tsx'
@@ -75,7 +91,7 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 // 캔버스 섹션
 // ---------------------------------------------------------------------------
 
-function CanvasSection() {
+export function CanvasSection() {
   const canvas = useDocumentStore((s) => s.doc.canvas)
   const setCanvasSize = useDocumentStore((s) => s.setCanvasSize)
   const setBackgroundType = useDocumentStore((s) => s.setBackgroundType)
@@ -238,6 +254,29 @@ function CanvasSection() {
             </div>
           </div>
         ) : null}
+      </div>
+    </section>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 소리 레이어의 이름
+// ---------------------------------------------------------------------------
+
+function AudioNameSection({ layer }: { layer: Layer }) {
+  const setLayerName = useDocumentStore((s) => s.setLayerName)
+  return (
+    <section className="mm-section" aria-labelledby="mm-sec-layer">
+      <h2 className="mm-section-title" id="mm-sec-layer">
+        레이어
+      </h2>
+      <div className="mm-stack">
+        <TextField
+          label="이름"
+          value={layer.name}
+          ariaLabel="레이어 이름"
+          onChange={(v) => setLayerName(layer.id, v)}
+        />
       </div>
     </section>
   )
@@ -662,10 +701,11 @@ function RevealSection({ layer }: { layer: Layer }) {
 // 반복 섹션
 // ---------------------------------------------------------------------------
 
-function LoopSection() {
+export function LoopSection() {
   const loop = useDocumentStore((s) => s.doc.timeline.loop)
   const setLoopMode = useDocumentStore((s) => s.setLoopMode)
   const setLoopCount = useDocumentStore((s) => s.setLoopCount)
+  const hasMedia = useDocumentStore((s) => hasMediaLayers(s.doc))
 
   return (
     <section className="mm-section" aria-labelledby="mm-sec-loop">
@@ -679,6 +719,12 @@ function LoopSection() {
           options={LOOP_OPTIONS}
           onChange={setLoopMode}
         />
+        {hasMedia && loop.mode === 'pingPong' && (
+          <p className="mm-field-hint">
+            영상이나 소리는 거꾸로 흐르지 못합니다. 이 문서에서는 왕복 대신 처음으로 돌아가 이어
+            돕니다. MP4 는 처음부터 끝까지 한 번 담깁니다.
+          </p>
+        )}
         <NumberField
           label="반복 횟수"
           value={loop.count}
@@ -696,59 +742,193 @@ function LoopSection() {
 
 // ---------------------------------------------------------------------------
 
+/** 인스펙터 폭의 범위. 기본은 tokens.css 의 --panel-right-w 다. */
+const INSPECTOR_MIN_W = 260
+const INSPECTOR_MAX_W = 560
+/** 인스펙터를 넓혀도 왼쪽 도크와 미리보기 몫으로 남겨 두는 폭. */
+const INSPECTOR_KEEP_LEFT = 640
+
+type InspectorTab = 'transform' | 'motion' | 'effect' | 'prep'
+
+const INSPECTOR_TABS: readonly { id: InspectorTab; label: string }[] = [
+  { id: 'transform', label: '변형' },
+  { id: 'motion', label: '모션' },
+  { id: 'effect', label: '효과' },
+  { id: 'prep', label: '다듬기' },
+]
+
 export function Inspector() {
   const layers = useDocumentStore((s) => s.doc.layers)
   const selectedLayerId = useUiStore((s) => s.selectedLayerId)
   const layer = layers.find((l) => l.id === selectedLayerId) ?? null
   const isFolder = layer?.type === 'group'
+  const isAudio = layer?.type === 'audio'
+  const isMedia = layer?.type === 'video' || isAudio
+
+  // 고른 탭은 레이어를 바꿔도 남는다. 여러 장의 효과를 차례로 손볼 때 매번 탭을
+  // 다시 누르지 않게 하려는 것이다.
+  const [wanted, setWanted] = useState<InspectorTab>('transform')
+  const tabsRef = useRef<HTMLDivElement | null>(null)
+
+  const asideRef = useRef<HTMLElement | null>(null)
+  // 손잡이가 왼쪽 가장자리에 있으므로 왼쪽으로 끌어야 넓어진다 (grow -1).
+  const resize = useResizable({
+    storageKey: 'mm.inspector.width',
+    axis: 'x',
+    grow: -1,
+    min: INSPECTOR_MIN_W,
+    max: () => Math.min(INSPECTOR_MAX_W, window.innerWidth - INSPECTOR_KEEP_LEFT),
+    measure: () => asideRef.current?.getBoundingClientRect().width ?? INSPECTOR_MIN_W,
+    label: '인스펙터 폭 조절',
+  })
+
+  /*
+   * 폴더는 픽셀이 없다. 효과와 다듬기는 그릴 그림이 있어야 뜻이 있으므로 탭째로
+   * 숨긴다. 눌러도 빈 화면인 탭이 가장 나쁘다. 도형과 파티클도 원본 픽셀이 없어
+   * 다듬을 것이 없다.
+   */
+  const available = INSPECTOR_TABS.filter((t) => {
+    if (!layer) return false
+    // 소리 레이어는 그릴 그림이 없다. 움직임도 효과도 걸 곳이 없다.
+    if (isAudio) return t.id === 'transform'
+    if (t.id === 'effect') return !isFolder
+    // 영상은 원본 파일을 그대로 쓴다. 배경 제거와 크롭은 그림 한 장을 다시 굽는 일이다.
+    // 글자도 그때그때 그리는 것이라 다듬을 원본 그림이 없다.
+    if (t.id === 'prep') return !(layer.shape || layer.particle || layer.text || isFolder || isMedia)
+    return true
+  })
+  // 이 레이어에 없는 탭을 골라 둔 상태면 첫 탭을 보인다. 고른 값 자체는 지우지
+  // 않는다. 그 탭이 있는 레이어로 돌아오면 다시 그 탭이 열려야 한다.
+  const tab: InspectorTab = available.some((t) => t.id === wanted) ? wanted : 'transform'
+
+  function onTabKeyDown(e: ReactKeyboardEvent<HTMLDivElement>): void {
+    const index = available.findIndex((t) => t.id === tab)
+    let next = index
+    if (e.key === 'ArrowRight') next = (index + 1) % available.length
+    else if (e.key === 'ArrowLeft') next = (index - 1 + available.length) % available.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = available.length - 1
+    else return
+
+    e.preventDefault()
+    const target = available[next]
+    if (!target) return
+    setWanted(target.id)
+    // 상태가 반영된 뒤에 포커스를 옮긴다 (CreatorTabs 와 같은 방법).
+    requestAnimationFrame(() => {
+      tabsRef.current?.querySelector<HTMLElement>(`#mm-insp-tab-${target.id}`)?.focus()
+    })
+  }
 
   return (
-    <aside className="mm-panel mm-app-inspector" aria-label="인스펙터">
+    <aside
+      ref={asideRef}
+      className={resize.size !== null ? 'mm-panel mm-app-inspector is-w-resized' : 'mm-panel mm-app-inspector'}
+      style={
+        resize.size !== null
+          ? ({ '--mm-insp-w': `${Math.round(resize.size)}px` } as CSSProperties)
+          : undefined
+      }
+      aria-label="인스펙터"
+    >
+      <div
+        className="mm-insp-wresizer"
+        title="끌어서 인스펙터의 폭을 바꿉니다. 두 번 누르면 기본 폭으로 돌아갑니다."
+        {...resize.handleProps}
+      />
       <div className="mm-panel-head">
-        <span>인스펙터</span>
+        <span className="mm-insp-title">{layer ? layer.name : '인스펙터'}</span>
       </div>
-      <div className="mm-panel-body mm-scroll">
-        <CanvasSection />
-        {layer ? (
-          <>
-            <LayerSection key={layer.id} layer={layer} />
-            {/* 도형이면 모양부터. "이게 무엇인가" 다음에 "남들과 어떤 관계인가" 가 온다 */}
-            {layer.shape ? <ShapeSection key={`shape:${layer.id}`} layer={layer} /> : null}
-            {layer.text ? <TextSection key={`text:${layer.id}`} layer={layer} /> : null}
-            {layer.particle ? <ParticleSection key={`ptc:${layer.id}`} layer={layer} /> : null}
-            {/*
-              등장. 글자면 한 글자씩, 그 외에는 오브제 통째로 들어온다.
-              규칙이 한 벌이라 화면도 한 벌이다 (core/charAnim.ts).
-            */}
-            <CharAnimSection key={`charin:${layer.id}`} layer={layer} />
-            {/*
-              폴더는 픽셀이 없다. 가리기 / 이펙트 / 다듬기는 그릴 그림이 있어야 뜻이
-              있으므로 통째로 숨긴다. 눌러도 아무 일 없는 노브가 가장 나쁘다.
-              대신 위치·회전·배율은 그대로 보인다. 그것이 폴더의 쓰임새다.
-            */}
-            {isFolder ? null : <RevealSection key={`reveal:${layer.id}`} layer={layer} />}
-            {/* 레이어 고유 속성: 혼합, 깊이감, 부모, 캔버스 채움, 오버스캔 진단 */}
-            <LayerProperties layer={layer} />
-            {isFolder ? null : <EffectStack layer={layer} />}
-            {/*
-              모션 속도와 모션 옮기기.
 
-              위에 늘어놓은 등장 / 가리기 / 효과 전부를 대상으로 삼는 조작이라
-              그것들 뒤에 온다. 폴더도 움직임을 갖고 움직임을 주고받을 수 있으므로
-              여기서는 폴더를 가리지 않는다. 갈래별 가드는 motions/transfer.ts 가 한다.
-            */}
-            <MotionSpeedSection key={`speed:${layer.id}`} layer={layer} />
-            <MotionTransferSection key={`transfer:${layer.id}`} layer={layer} />
-            {/* 배경 제거와 크롭. 도형 / 파티클 / 폴더는 원본 픽셀이 없어 다듬을 것이 없다 */}
-            {layer.shape || layer.particle || isFolder ? null : <PrepPanel />}
-          </>
-        ) : (
+      {layer ? (
+        <div
+          ref={tabsRef}
+          className="mm-insp-tabs"
+          role="tablist"
+          aria-label="레이어 속성 갈래"
+          onKeyDown={onTabKeyDown}
+        >
+          {available.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`mm-insp-tab-${item.id}`}
+              className="mm-insp-tab"
+              aria-selected={tab === item.id}
+              aria-controls="mm-insp-panel"
+              tabIndex={tab === item.id ? 0 : -1}
+              onClick={() => setWanted(item.id)}
+            >
+              {/* 소리는 탭이 하나뿐이고 변형할 것이 없다. 실제 내용의 이름을 붙인다. */}
+              {isAudio ? '소리' : item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {layer ? (
+        <div
+          id="mm-insp-panel"
+          role="tabpanel"
+          className="mm-panel-body mm-scroll"
+          aria-labelledby={`mm-insp-tab-${tab}`}
+        >
+          {isAudio ? (
+            /* 소리는 화면에 그려지지 않는다. 자리 / 크기 / 혼합 대신 이름과 재생 설정만 둔다. */
+            <>
+              <AudioNameSection key={layer.id} layer={layer} />
+              <MediaSection key={`media:${layer.id}`} layer={layer} />
+            </>
+          ) : tab === 'transform' ? (
+            <>
+              <LayerSection key={layer.id} layer={layer} />
+              {/* 도형이면 모양부터. "이게 무엇인가" 다음에 "남들과 어떤 관계인가" 가 온다 */}
+              {layer.shape ? <ShapeSection key={`shape:${layer.id}`} layer={layer} /> : null}
+              {layer.text ? <TextSection key={`text:${layer.id}`} layer={layer} /> : null}
+              {layer.particle ? <ParticleSection key={`ptc:${layer.id}`} layer={layer} /> : null}
+              {isMedia ? <MediaSection key={`media:${layer.id}`} layer={layer} /> : null}
+              {canRepeat(layer) ? <RepeatSection key={`repeat:${layer.id}`} layer={layer} /> : null}
+              {/* 레이어 고유 속성: 혼합, 깊이감, 부모, 캔버스 채움, 오버스캔 진단 */}
+              <LayerProperties layer={layer} />
+            </>
+          ) : tab === 'motion' ? (
+            <>
+              {/*
+                등장. 글자면 한 글자씩, 그 외에는 오브제 통째로 들어온다.
+                규칙이 한 벌이라 화면도 한 벌이다 (core/charAnim.ts).
+              */}
+              <CharAnimSection key={`charin:${layer.id}`} layer={layer} />
+              {/* 가리기도 그릴 그림이 있어야 뜻이 있다. 폴더에서는 숨긴다. */}
+              {isFolder ? null : <RevealSection key={`reveal:${layer.id}`} layer={layer} />}
+              {/*
+                모션 속도와 모션 옮기기.
+
+                등장 / 가리기 / 효과 전부를 대상으로 삼는 조작이라 그것들 뒤에 온다.
+                폴더도 움직임을 갖고 움직임을 주고받을 수 있으므로 여기서는 폴더를
+                가리지 않는다. 갈래별 가드는 motions/transfer.ts 가 한다.
+              */}
+              <MotionSpeedSection key={`speed:${layer.id}`} layer={layer} />
+              <MotionTransferSection key={`transfer:${layer.id}`} layer={layer} />
+            </>
+          ) : tab === 'effect' ? (
+            <EffectStack layer={layer} />
+          ) : (
+            /* 배경 제거와 크롭 */
+            <PrepPanel />
+          )}
+        </div>
+      ) : (
+        <div className="mm-panel-body mm-scroll">
           <section className="mm-section">
-            <p className="mm-note">왼쪽에서 이미지를 선택하면 레이어 속성이 여기에 나타납니다.</p>
+            <p className="mm-note">
+              아래 타임라인에서 레이어를 고르면 속성이 여기에 나타납니다.
+              <br />
+              캔버스 크기와 속도, 길이, 반복은 위쪽 가운데의 문서 설정에 있습니다.
+            </p>
           </section>
-        )}
-        <LoopSection />
-      </div>
+        </div>
+      )}
     </aside>
   )
 }

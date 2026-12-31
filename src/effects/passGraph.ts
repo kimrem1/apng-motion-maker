@@ -38,6 +38,7 @@ import {
   effectGlsl,
   effectPassCount,
   evalEffectUniforms,
+  effectPeriod,
   isEffectActiveAt,
   isFusable,
   resolveEffectParams,
@@ -465,8 +466,11 @@ function buildContext(
   const effFrame = effectiveFrame(frame, holdFrames)
   const nodeId = `${input.nodeId}:${instance.id}`
   const base = (input.projectSeed ^ (instance.seed >>> 0)) >>> 0
+  const period = effectPeriod(instance)
   return {
     ...input.ctxBase,
+    // 자기 한 바퀴 길이를 가진 효과는 "루프당 몇 번" 을 그 길이로 센다.
+    ...(period !== undefined ? { durationFrames: period } : {}),
     effFrame,
     holdFrames,
     projectSeed: input.projectSeed,

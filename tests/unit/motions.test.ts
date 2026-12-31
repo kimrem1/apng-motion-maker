@@ -227,12 +227,12 @@ const M3_PRESETS = MOTION_PRESETS.filter(
 describe('카탈로그 구성', () => {
   it('아홉 카테고리 구성이 표와 같다', () => {
     expect(byCategory('appear')).toHaveLength(19)
-    expect(byCategory('disappear')).toHaveLength(14)
+    expect(byCategory('disappear')).toHaveLength(13)
     expect(byCategory('move')).toHaveLength(16)
-    expect(byCategory('attention')).toHaveLength(19)
+    expect(byCategory('attention')).toHaveLength(20)
     expect(byCategory('kenburns')).toHaveLength(4)
-    expect(byCategory('shake')).toHaveLength(12)
-    expect(byCategory('boil')).toHaveLength(5)
+    expect(byCategory('shake')).toHaveLength(11)
+    expect(byCategory('boil')).toHaveLength(6)
     expect(byCategory('glitch')).toHaveLength(8)
     expect(byCategory('combo')).toHaveLength(4)
   })

@@ -42,6 +42,7 @@ import {
   pulseParamTrack,
   resolveSpan,
   str,
+  spanCeil,
 } from './shared.ts'
 import { axisSeed, makeModifier, snapToHold } from './shake.ts'
 
@@ -124,7 +125,7 @@ const glitchRgbShift: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 600), hold)
+    const span = snapToHold(resolveSpan(ctx, 600), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const peak = clamp(num(ctx.params, 'amount', 6) * gain, 0, 40)
 
@@ -208,7 +209,7 @@ const glitchSlice: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 500), hold)
+    const span = snapToHold(resolveSpan(ctx, 500), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const amount = clamp(num(ctx.params, 'amount', 24) * gain, 1, 120)
 
@@ -283,7 +284,7 @@ const glitchBlock: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 400), hold)
+    const span = snapToHold(resolveSpan(ctx, 400), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
 
     // 블록 24px, 밀도 0.06, 지터 12px, 3단 중첩.
@@ -494,7 +495,7 @@ const glitchPixelSort: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 800), hold)
+    const span = snapToHold(resolveSpan(ctx, 800), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
 
     // 임계 0.55, 축 y, 반복 24회, 키 휘도.
@@ -568,7 +569,7 @@ const glitchBurst: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 900), hold)
+    const span = snapToHold(resolveSpan(ctx, 900), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const amount = clamp(num(ctx.params, 'amount', 14) * gain, 1, 80)
     const events = limitFlashCount(num(ctx.params, 'events', 2), span, ctx.fps)
@@ -673,7 +674,7 @@ const glitchVhs: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = readHold(ctx.params)
-    const span = snapToHold(resolveSpan(ctx, 1200), hold)
+    const span = snapToHold(resolveSpan(ctx, 1200), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const wobble = clamp(num(ctx.params, 'wobble', 1.5) * gain, 0, 16)
 

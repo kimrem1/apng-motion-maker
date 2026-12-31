@@ -98,7 +98,8 @@ const fadeDip: MotionPreset = {
   id: 'fade.dip',
   label: '색으로 덮으며 전환',
   hint: '중간에 배경색으로 한 번 잠겼다가 돌아온다.',
-  category: 'disappear',
+  // 끝에는 다시 다 보인다. 사라지는 모션이 아니라 한 번 깜빡 잠기는 강조다.
+  category: 'attention',
   tags: ['fade'],
   loopSafe: 'once',
   overscan: 'auto',

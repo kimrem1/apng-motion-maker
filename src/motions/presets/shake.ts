@@ -17,7 +17,7 @@
  */
 
 import {
-  FRAMES_MAX,
+  MOTION_FRAMES_MAX,
   type CompositeOp,
   type Keyframe,
   type Modifier,
@@ -40,6 +40,7 @@ import {
   num,
   resolveSpan,
   str,
+  spanCeil,
 } from './shared.ts'
 
 // ---------------------------------------------------------------------------
@@ -112,11 +113,16 @@ export function decayEnvelope(span: number): Keyframe[] {
  * 마지막 홀드 블록만 짧게 잘린다. 그 한 칸에서 노이즈 위상이 튀고, 그게 정확히
  * 루프가 끊기는 지점이 된다. 길이를 맞추는 편이 홀드를 바꾸는 것보다 티가 덜 난다.
  */
-export function snapToHold(span: number, holdFrames: number): number {
+export function snapToHold(
+  span: number,
+  holdFrames: number,
+  /** 한 주기의 천장. emit 은 spanCeil(ctx) 를 넘긴다. */
+  max: number = MOTION_FRAMES_MAX,
+): number {
   const hold = Math.max(1, Math.round(holdFrames))
   const raw = Math.round(span)
-  if (hold <= 1) return clamp(raw, 2, FRAMES_MAX)
-  const maxBlocks = Math.max(2, Math.floor(FRAMES_MAX / hold))
+  if (hold <= 1) return clamp(raw, 2, max)
+  const maxBlocks = Math.max(2, Math.floor(max / hold))
   const blocks = clamp(Math.round(raw / hold), 2, maxBlocks)
   return blocks * hold
 }
@@ -186,7 +192,8 @@ const shakeJitter: MotionPreset = {
   id: 'shake.jitter',
   label: '자글자글 떨림',
   hint: '몇 프레임마다 툭툭 끊기며 잘게 떤다.',
-  category: 'shake',
+  // 끊기는 떨림은 "자글자글" 분류에서 찾는다. 이름도 그쪽이다.
+  category: 'boil',
   tags: ['move', 'rotate', 'shake'],
   loopSafe: 'seamless',
   overscan: 'required',
@@ -201,7 +208,7 @@ const shakeJitter: MotionPreset = {
   ],
   emit(ctx): PresetEmission {
     const hold = clamp(Math.round(num(ctx.params, 'hold', 2)), 1, 4)
-    const span = snapToHold(resolveSpan(ctx, 600), hold)
+    const span = snapToHold(resolveSpan(ctx, 600), hold, spanCeil(ctx))
     const gain = gainOf(ctx.strength)
     const amp = clamp(num(ctx.params, 'amount', 2.5) * gain, 0.2, 24)
     const tilt = clamp(num(ctx.params, 'tilt', 0.4) * gain, 0, 8)

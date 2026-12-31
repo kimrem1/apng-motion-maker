@@ -1,20 +1,21 @@
 /**
- * 하단 상태 표시줄.
+ * 문서 상태. 상단 바 오른쪽에 든다 (Toolbar.tsx).
  *
- * 여기 있는 값들은 전부 "지금 어디에 있고, 무엇을 만들고 있고, 잃을 것이 있는가" 다.
- * 조작하는 곳이 아니다. 그래서 버튼을 두지 않는다. 상태 표시줄에 버튼이 하나 생기면
- * 곧 다섯 개가 되고 툴바가 두 개인 앱이 된다.
+ * 예전에는 화면 맨 아래를 가로지르는 줄이었다. 프레임, 캔버스 크기, 레이어 수도
+ * 함께 보였는데 그 셋은 각각 타임라인, 문서 설정 칩, 타임라인 머리 칸이 이미
+ * 보여 준다. 여기에는 다른 곳에 없는 것만 남겼다: 예상 용량, 원본 경고, 저장 여부.
  *
- * 밀도가 높아 글자가 작다. 그래서 색을 더 죽이면 안 된다.
+ * 조작하는 곳이 아니다. 그래서 버튼을 두지 않는다.
+ *
+ * 글자가 작다. 그래서 색을 더 죽이면 안 된다.
  * 라벨과 값 모두 --text-muted 이상만 쓴다.
  *   --text-muted 대 --surface : 9.6:1
  *   --warn       대 --surface : 14.0:1
  * 전부 WCAG 2.2 AA 본문 기준(4.5:1)을 넘는다. --text-faint 는 글자에 쓰지 않는다.
- * 구분선(--border)만 그 아래 대비인데, 그건 장식이라 1.4.11 대상이 아니다.
  *
- * 낭독기: 이 줄 전체를 live 영역으로 만들지 않는다. 재생 중 프레임 숫자가 초당
- * 열 번 바뀌는데 그걸 전부 읽으면 낭독기가 다른 말을 할 수 없다. 평범한
- * <footer> 영역으로 두어 사용자가 원할 때 훑어 읽게 한다.
+ * 낭독기: 이 묶음을 live 영역으로 만들지 않는다. "3초 전 저장" 이 5초마다 바뀌는데
+ * 그걸 전부 읽으면 낭독기가 다른 말을 할 수 없다. 평범한 묶음으로 두어 사용자가
+ * 원할 때 훑어 읽게 한다.
  * 다만 오버스캔 경고가 새로 생기는 순간 은 화면 밖 변화라서 한 번만 알린다.
  */
 
@@ -25,7 +26,6 @@ import { formatBytes } from '@/export/estimate.ts'
 import { exportFrames } from '@/export/pipeline.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { getAutosaveStatus, subscribeAutosave } from '@/state/persistence.ts'
-import { useUiStore } from '@/state/ui.ts'
 import { announce, announceFailure } from '@/ui/a11y/announce.ts'
 
 const STATUS_CSS = `
@@ -33,22 +33,22 @@ const STATUS_CSS = `
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  flex: 0 0 auto;
-  height: 26px;
-  padding: 0 var(--sp-4);
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  min-width: 0;
+  margin-right: var(--sp-2);
   color: var(--text-muted);
   font-size: var(--fs-xs);
   line-height: 1;
   white-space: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
 }
 
-.mm-status::-webkit-scrollbar {
-  display: none;
+/*
+ * 좁은 상단 바에서는 저장 여부와 경고만 남긴다. 그 둘은 잃을 것이 있다는 신호다.
+ * 선택자를 두 겹으로 쓴 것은 아래의 .mm-status__item (display) 를 이기기 위해서다.
+ */
+@media (max-width: 1180px) {
+  .mm-status .mm-status__size {
+    display: none;
+  }
 }
 
 .mm-status__item {
@@ -66,18 +66,6 @@ const STATUS_CSS = `
   color: var(--text);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-.mm-status__sep {
-  flex: none;
-  width: 1px;
-  height: 12px;
-  background: var(--border);
-}
-
-.mm-status__spacer {
-  flex: 1 1 auto;
-  min-width: var(--sp-3);
 }
 
 /* 경고는 밝기만으로 구분하지 않는다. 왼쪽 겹선 + 굵기까지 함께 바꾼다. */
@@ -147,25 +135,6 @@ const OVERSCAN_LAYER_BUDGET = 12
 // ---------------------------------------------------------------------------
 // 조각들
 // ---------------------------------------------------------------------------
-
-/**
- * 재생 헤드만 따로 구독한다.
- *
- * 재생 중 이 값은 100ms 마다 바뀐다(useRenderer). 상태 표시줄 본체가 그때마다
- * 리렌더되면 오버스캔 useMemo 의 의존성 비교까지 초당 열 번씩 돈다.
- * Timeline 의 PlayheadReadout 과 같은 이유, 같은 방법이다.
- */
-function FrameReadout({ total }: { total: number }): ReactNode {
-  const frame = useUiStore((s) => s.playheadFrame)
-  return (
-    <span className="mm-status__item">
-      <span className="mm-status__label">프레임</span>
-      <span className="mm-status__value">
-        {frame + 1}/{total}
-      </span>
-    </span>
-  )
-}
 
 /** 저장 시각은 스스로 늙는다. 문서가 안 바뀌어도 글자는 계속 갱신되어야 한다. */
 function SaveReadout({
@@ -258,11 +227,9 @@ export function StatusBar({ savedAt, estimateBytes = null }: StatusBarProps): Re
 
   const canvasW = doc.canvas.w
   const canvasH = doc.canvas.h
-  const layerCount = doc.layers.length
 
   // 내보낼 실제 프레임 수. 왕복이나 경계 중복 제거 때문에 durationFrames 와 다르다.
   const frameCount = useMemo(() => exportFrames(doc).length, [doc])
-  const totalFrames = Math.max(1, doc.timeline.durationFrames)
 
   const bytes = estimateBytes ?? roughApngBytes(canvasW, canvasH, frameCount)
   const approximate = estimateBytes === null
@@ -308,33 +275,22 @@ export function StatusBar({ savedAt, estimateBytes = null }: StatusBarProps): Re
         : null
 
   return (
-    <footer className="mm-status" aria-label="상태">
+    <div className="mm-status" role="group" aria-label="문서 상태">
       <style href="mm-status-bar" precedence="default">
         {STATUS_CSS}
       </style>
 
-      <FrameReadout total={totalFrames} />
-
-      <span className="mm-status__sep" aria-hidden="true" />
-
-      <span className="mm-status__item">
-        <span className="mm-status__label">캔버스</span>
-        <span className="mm-status__value">
-          {canvasW}x{canvasH}
+      {warnLabel ? (
+        <span
+          className="mm-status__warn"
+          title="인스펙터의 변형 탭, 레이어 관계에서 어느 이미지인지 확인할 수 있습니다."
+        >
+          {warnLabel}
         </span>
-      </span>
-
-      <span className="mm-status__sep" aria-hidden="true" />
-
-      <span className="mm-status__item">
-        <span className="mm-status__label">레이어</span>
-        <span className="mm-status__value">{layerCount}</span>
-      </span>
-
-      <span className="mm-status__sep" aria-hidden="true" />
+      ) : null}
 
       <span
-        className="mm-status__item"
+        className="mm-status__item mm-status__size"
         title={
           approximate
             ? '가로x세로x프레임 수로 계산한 어림값입니다(APNG 기준). 정확한 값은 내보내기 화면에서 실제로 재 봅니다.'
@@ -348,17 +304,8 @@ export function StatusBar({ savedAt, estimateBytes = null }: StatusBarProps): Re
         </span>
       </span>
 
-      {warnLabel ? (
-        <>
-          <span className="mm-status__sep" aria-hidden="true" />
-          <span className="mm-status__warn">{warnLabel}</span>
-        </>
-      ) : null}
-
-      <span className="mm-status__spacer" />
-
       <SaveReadout savedAt={effectiveSavedAt} saving={saving} error={saveError} />
-    </footer>
+    </div>
   )
 }
 

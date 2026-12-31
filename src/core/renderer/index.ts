@@ -11,6 +11,7 @@
 
 import type {
   AssetTable,
+  GpuAsset,
   BlendMode,
   CompositionSnapshot,
   EffectInstance,
@@ -37,6 +38,7 @@ import { TEXT_FS, TEXT_VS } from './shaders/text.ts'
 import { TextRasterCache, type TextRaster } from './textAtlas.ts'
 import {
   charEasedProgress,
+  charUnitIndexes,
   charProgress,
   charScrambleSlot,
   charTransformAt,
@@ -127,6 +129,16 @@ function setTintUniforms(
  * 크기를 바꾼 내보내기에서는 같은 값이 다르게 번진다. 타깃/문서 비율로 환산해
  * "프리뷰 = 결과물" 을 지킨다.
  */
+/**
+ * 이펙트 그래프가 이 레이어를 구별하는 이름.
+ *
+ * 반복 배치의 복사본은 원본과 id 가 같다. 그대로 쓰면 복사본들이 같은 노드로
+ * 취급되어, 앞 프레임을 기억하는 이펙트(잔상)가 서로의 기록을 덮어쓴다.
+ */
+function effectNodeId(layer: ResolvedLayer): string {
+  return layer.instance ? `${layer.layerId}#${layer.instance}` : layer.layerId
+}
+
 function channelBlurInstance(
   layer: ResolvedLayer,
   targetW: number,
@@ -136,7 +148,7 @@ function channelBlurInstance(
   if (radius <= 0) return null
   const scale = docW > 0 ? targetW / docW : 1
   return {
-    id: `${layer.layerId}:channelBlur`,
+    id: `${effectNodeId(layer)}:channelBlur`,
     type: 'fx.blur',
     enabled: true,
     seed: 0,
@@ -186,6 +198,18 @@ export class Renderer {
    */
   private readonly particleFrames = new ParticleFrameCache()
   private readonly particleTextures = new Map<string, { texture: WebGLTexture }>()
+
+  /**
+   * 영상 레이어의 지금 프레임. 레이어 id 로 찾는다.
+   *
+   * 에셋 id 가 아니라 레이어 id 인 이유: 같은 영상을 두 레이어가 서로 다른 시각으로
+   * 틀 수 있다 (잘라서 겹쳐 놓은 클립, 같은 영상을 격자로 깐 화면).
+   *
+   * 렌더러는 영상을 디코드하지 않는다. 미리보기와 내보내기가 그릴 프레임을 준비해
+   * setVideoFrame 으로 넣어 두고 renderFrame 을 부른다. renderFrame 이 동기인 채로
+   * 남아야 "같은 문서와 시각이면 같은 그림" 이 유지된다.
+   */
+  private readonly videoFrames = new Map<string, GpuAsset>()
 
   constructor(gl: WebGL2RenderingContext, caps: GlCapabilities) {
     this.gl = gl
@@ -240,6 +264,12 @@ export class Renderer {
     }
 
     const layers = resolveComposition(doc, frame, this.overscanMap)
+    // 문서에서 사라진 영상 레이어의 텍스처를 돌려준다.
+    if (this.videoFrames.size > 0) {
+      for (const id of this.videoFrames.keys()) {
+        if (!layers.some((l) => l.layerId === id && l.video === true)) this.clearVideoFrame(id)
+      }
+    }
     // 문서에서 사라진 파티클 레이어의 엔진과 텍스처를 돌려준다.
     if (this.particleTextures.size > 0 || layers.some((l) => l.particle)) {
       const alive = new Set(layers.filter((l) => l.particle).map((l) => l.layerId))
@@ -266,6 +296,25 @@ export class Renderer {
     const groups = clipGroups(layers)
     const subtreeEnd = subtreeEnds(layers)
     const groupByBase = new Map(groups.map((g) => [g.base, g]))
+    /*
+     * 밑판이 반복 배치된 레이어면 복사본 전체가 틀이 된다.
+     *
+     * 복사본은 원본 바로 앞에 나란히 놓인다 (evaluate.ts). 그 번호들을 모아 두고
+     * 보통 차례에는 그리지 않는다. 밑판 차례에 원본과 함께 마스크에 담는다.
+     */
+    const baseCopies = new Map<number, number[]>()
+    const copyIndexes = new Set<number>()
+    for (const g of groups) {
+      const id = layers[g.base]!.layerId
+      const copies: number[] = []
+      for (let i = g.base - 1; i >= 0; i -= 1) {
+        const l = layers[i]!
+        if (l.layerId !== id || l.instance === undefined) break
+        copies.unshift(i)
+        copyIndexes.add(i)
+      }
+      if (copies.length > 0) baseCopies.set(g.base, copies)
+    }
 
     // 레이어별 이펙트가 있으면 그 레이어를 따로 그려 체인을 태워야 하고,
     // 혼합 모드가 있으면 배경을 읽어야 한다. 둘 다 오프스크린을 요구한다.
@@ -275,7 +324,8 @@ export class Renderer {
         l.visible &&
         (l.blend !== 'normal' ||
           l.transform.blur > 0 ||
-          hasActiveEffects(l.effects, frame)),
+          // 효과는 레이어 자신의 시계로 돈다 (core/clock.ts).
+          hasActiveEffects(l.effects, l.clock?.frame ?? frame)),
     )
     /*
      * 혼합 모드가 걸린 보이는 폴더는 서브트리를 한 장에 담아 폴더의 blend 로
@@ -294,7 +344,8 @@ export class Renderer {
       gl.viewport(0, 0, target.width, target.height)
       this.clearBackground(doc)
       setPremultipliedBlend(gl)
-      for (const layer of layers) this.drawLayer(doc, layer, assets, frame)
+      // 틀로만 쓰는 레이어는 자르는 상대가 없으면 화면에 나오지 않는다.
+      for (const layer of layers) if (!layer.matteOnly) this.drawLayer(doc, layer, assets, frame)
       gl.bindVertexArray(null)
       this.targets.endFrame()
       this.texts.endFrame()
@@ -350,8 +401,8 @@ export class Renderer {
               output: { fbo: output.fbo, width: w, height: h },
               effects,
               ctxBase: {
-                frame,
-                durationFrames: doc.timeline.durationFrames,
+                frame: layer.clock?.frame ?? frame,
+                durationFrames: layer.clock?.durationFrames ?? doc.timeline.durationFrames,
                 fps: doc.timeline.fps,
                 width: w,
                 height: h,
@@ -361,12 +412,12 @@ export class Renderer {
                 instanceSeed: 0,
               },
               projectSeed: PROJECT_SEED,
-              nodeId: layer.layerId,
+              nodeId: effectNodeId(layer),
             },
           )
 
         let current = layerBuf
-        if (hasActiveEffects(layer.effects, frame)) {
+        if (hasActiveEffects(layer.effects, layer.clock?.frame ?? frame)) {
           if (runChain(current, fxBuf, layer.effects)) current = fxBuf
         }
 
@@ -482,13 +533,36 @@ export class Renderer {
             return renderLayerAlone(layers[index]!)
           }
 
-          const baseSource = unit(group.base, group.baseEnd)
-          this.copyPass(baseSource, { gl, width: w, height: h, fbo: mask.fbo })
-          this.copyPass(baseSource, { gl, width: w, height: h, fbo: grp.fbo })
+          const matteOnly = layers[group.base]!.matteOnly === true
+          const clearTo = (t: PooledTarget): void => {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo)
+            gl.viewport(0, 0, w, h)
+            gl.clearColor(0, 0, 0, 0)
+            gl.clear(gl.COLOR_BUFFER_BIT)
+          }
+          const copies = baseCopies.get(group.base)
+          if (copies) {
+            // 반복 배치된 밑판. 복사본부터 차례로 겹쳐 한 장의 틀을 만든다.
+            clearTo(mask)
+            clearTo(grp)
+            for (const index of [...copies, group.base]) {
+              const one = layers[index]!
+              if (!one.visible) continue
+              const source = renderLayerAlone(one)
+              composeOnto(mask, source, 'normal')
+              if (!matteOnly) composeOnto(grp, source, 'normal')
+            }
+          } else {
+            const baseSource = unit(group.base, group.baseEnd)
+            this.copyPass(baseSource, { gl, width: w, height: h, fbo: mask.fbo })
+            // 틀로만 쓰는 밑판은 모양을 마스크에만 남기고 그림에는 넣지 않는다.
+            if (matteOnly) clearTo(grp)
+            else this.copyPass(baseSource, { gl, width: w, height: h, fbo: grp.fbo })
+          }
 
           for (const m of group.members) {
             const source = unit(m, subtreeEnd[m] ?? m)
-            this.clipPass(grp, source, mask)
+            this.clipPass(grp, source, mask, layers[m]!.clipInvert === true)
           }
 
           composeFn(grp, layers[group.base]!.blend)
@@ -517,7 +591,7 @@ export class Renderer {
         gl.clearColor(0, 0, 0, 0)
         gl.clear(gl.COLOR_BUFFER_BIT)
 
-        for (const step of renderStepsForRange(layers, groupByBase, subtreeEnd, from, to)) {
+        for (const step of renderStepsForRange(layers, groupByBase, subtreeEnd, from, to, copyIndexes)) {
           if (step.kind === 'clipGroup') {
             renderClipGroup(step.group, (source, blend) => composeOnto(dest, source, blend))
             continue
@@ -531,6 +605,8 @@ export class Renderer {
             continue
           }
           const inner = layers[step.index]!
+          // 틀로만 쓰는 레이어는 자르기 덩어리 안에서만 뜻이 있다. 혼자서는 그리지 않는다.
+          if (inner.matteOnly) continue
           if (!layerNeedsPass[step.index]) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, dest.fbo)
             gl.viewport(0, 0, w, h)
@@ -544,7 +620,14 @@ export class Renderer {
         return dest
       }
 
-      for (const step of renderStepsForRange(layers, groupByBase, subtreeEnd, 0, layers.length - 1)) {
+      for (const step of renderStepsForRange(
+        layers,
+        groupByBase,
+        subtreeEnd,
+        0,
+        layers.length - 1,
+        copyIndexes,
+      )) {
         if (step.kind === 'clipGroup') {
           renderClipGroup(step.group, compose)
           continue
@@ -559,6 +642,7 @@ export class Renderer {
           continue
         }
         const layer = layers[step.index]!
+        if (layer.matteOnly) continue
         if (!layerNeedsPass[step.index]) {
           gl.bindFramebuffer(gl.FRAMEBUFFER, acc.fbo)
           gl.viewport(0, 0, w, h)
@@ -605,7 +689,12 @@ export class Renderer {
    * 색이 아니라 알파만 본다 (shaders/clip.ts). 블렌딩을 켜 둔 채로 그리므로
    * 결과가 덩어리에 노멀 합성된다.
    */
-  private clipPass(dest: PooledTarget, source: PooledTarget, mask: PooledTarget): void {
+  private clipPass(
+    dest: PooledTarget,
+    source: PooledTarget,
+    mask: PooledTarget,
+    invert: boolean,
+  ): void {
     const gl = this.gl
     const info = this.programs.get(FULLSCREEN_VS, CLIP_FS)
 
@@ -626,6 +715,8 @@ export class Renderer {
       gl.bindTexture(gl.TEXTURE_2D, mask.texture)
       gl.uniform1i(uMask, 1)
     }
+    const uInvert = info.uniforms.get('u_invert')
+    if (uInvert) gl.uniform1f(uInvert, invert ? 1 : 0)
 
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     // 다음 패스가 0번 유닛을 쓴다고 가정한다. blendPass 와 같은 관례다.
@@ -726,7 +817,9 @@ export class Renderer {
     }
     if (!layer.assetId) return
 
-    const asset = assets.get(layer.assetId)
+    // 영상은 에셋 테이블이 아니라 레이어별 프레임에서 찾는다. 아직 준비되지 않았으면
+    // 그리지 않는다. 엉뚱한 프레임을 그리는 것보다 한 프레임 비는 편이 낫다.
+    const asset = layer.video === true ? this.videoFrames.get(layer.layerId) : assets.get(layer.assetId)
     if (!asset) return
 
     const gl = this.gl
@@ -814,6 +907,23 @@ export class Renderer {
       gl.uniform4f(uColor, r, g, b, a)
     }
 
+    // 그라디언트. 없으면 종류 0 을 넘겨 셰이더가 단색 경로를 탄다.
+    const gradient = shape.gradient
+    const uGradType = info.uniforms.get('u_gradType')
+    if (uGradType) gl.uniform1i(uGradType, !gradient ? 0 : gradient.type === 'radial' ? 2 : 1)
+    if (gradient) {
+      const uColor2 = info.uniforms.get('u_color2')
+      if (uColor2) {
+        const [r, g, b, a] = parseHexColor(gradient.color)
+        gl.uniform4f(uColor2, r, g, b, a)
+      }
+      const uGradDir = info.uniforms.get('u_gradDir')
+      if (uGradDir) {
+        const rad = (gradient.angle * Math.PI) / 180
+        gl.uniform2f(uGradDir, Math.cos(rad), Math.sin(rad))
+      }
+    }
+
     const uSize = info.uniforms.get('u_size')
     if (uSize) gl.uniform2f(uSize, w, h)
 
@@ -862,8 +972,9 @@ export class Renderer {
       spec,
       w,
       h,
-      frame,
-      doc.timeline.durationFrames,
+      // 파티클도 레이어 자신의 시계로 돈다. 클립을 옮기면 입자의 흐름도 따라온다.
+      layer.clock?.frame ?? frame,
+      layer.clock?.durationFrames ?? doc.timeline.durationFrames,
       doc.timeline.fps,
     )
     if (!canvas) return
@@ -979,8 +1090,13 @@ export class Renderer {
     const uCharAlpha = info.uniforms.get('u_charAlpha')
 
     const anim = layer.charAnim
-    const count = Math.max(1, layout.animCount)
     const t = layer.transform.charIn
+    // 낱말이나 줄 단위면 한 덩이의 글자들이 같은 번호를 받는다 (charAnim.charUnitIndexes).
+    const grouped = anim && anim.unit !== undefined
+    const units = grouped ? charUnitIndexes(layout.glyphs, anim.unit) : null
+    const count = Math.max(1, units ? units.count : layout.animCount)
+    // 굴리기가 빌리는 칸은 언제나 글자 기준이다. 아틀라스가 글자마다 한 칸이기 때문이다.
+    const glyphCount = Math.max(1, layout.animCount)
 
     // 칸 하나가 차지하는 UV. 격자가 균일하므로 한 번만 계산한다.
     const du = raster.cellW / raster.atlasW
@@ -990,8 +1106,10 @@ export class Renderer {
     const quadH = raster.cellH / raster.scale
 
     let drawn = 0
-    for (const glyph of layout.glyphs) {
+    for (let gi = 0; gi < layout.glyphs.length; gi += 1) {
+      const glyph = layout.glyphs[gi]!
       if (glyph.order < 0) continue
+      const unitIndex = units ? (units.indexes[gi] ?? glyph.order) : glyph.order
       /*
        * 아틀라스 칸 번호는 glyph.order 와 같다. 굽는 쪽(textAtlas.bakeText)이
        * order >= 0 인 글리프만 같은 순서로 격자에 넣기 때문이다.
@@ -1016,9 +1134,9 @@ export class Renderer {
       let alpha = 1
       if (anim) {
         // 곡선은 글자마다 걸린다. 원시 진행률은 투명도가 따로 쓴다(깜빡임 방지).
-        const eased = charEasedProgress(anim, glyph.order, count, t)
-        const raw = charProgress(anim, glyph.order, count, t)
-        const ct = charTransformAt(anim, glyph.order, eased, raw)
+        const eased = charEasedProgress(anim, unitIndex, count, t)
+        const raw = charProgress(anim, unitIndex, count, t)
+        const ct = charTransformAt(anim, unitIndex, eased, raw)
         tx = ct.tx * spec.fontSize
         ty = ct.ty * spec.fontSize
         rot = ct.rotate
@@ -1033,7 +1151,7 @@ export class Renderer {
          * (glyph.w)은 자리를 정할 때 이미 쓰였고 그리는 데는 quadW 를 쓰므로, 빌린
          * 글자는 원래 글자가 앉을 상자 한가운데에 그대로 앉는다.
          */
-        const borrowed = charScrambleSlot(anim, glyph.order, count, raw)
+        const borrowed = charScrambleSlot(anim, glyph.order, glyphCount, raw)
         if (borrowed >= 0) slot = borrowed
       }
       if (alpha <= 0) continue
@@ -1095,7 +1213,59 @@ export class Renderer {
     }
   }
 
+  /**
+   * 영상 레이어가 이번에 그릴 프레임을 올린다.
+   *
+   * 텍스처는 레이어마다 한 장을 계속 쓴다. 프레임마다 새로 만들면 재생 중 초당
+   * 수십 장을 만들고 지우게 된다.
+   */
+  setVideoFrame(layerId: string, source: TexImageSource, width: number, height: number): void {
+    const w = Math.max(1, Math.round(width))
+    const h = Math.max(1, Math.round(height))
+    const gl = this.gl
+    const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    if (w > limit || h > limit) return
+
+    let slot = this.videoFrames.get(layerId)
+    if (!slot) {
+      const texture = gl.createTexture()
+      if (!texture) return
+      slot = { texture, width: w, height: h, hasAlpha: false }
+      this.videoFrames.set(layerId, slot)
+      gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, slot.texture)
+    }
+    applyPixelStorePolicy(gl)
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source)
+      slot.width = w
+      slot.height = h
+    } catch {
+      // 아직 그릴 수 없는 소스(데이터가 덜 온 영상)다. 앞 프레임을 그대로 둔다.
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+
+  /** 이 레이어에 올려 둔 영상 프레임을 버린다. 소스가 없는 자리에서 부른다. */
+  clearVideoFrame(layerId: string): void {
+    const slot = this.videoFrames.get(layerId)
+    if (!slot) return
+    this.gl.deleteTexture(slot.texture)
+    this.videoFrames.delete(layerId)
+  }
+
+  hasVideoFrame(layerId: string): boolean {
+    return this.videoFrames.has(layerId)
+  }
+
   dispose(): void {
+    for (const slot of this.videoFrames.values()) this.gl.deleteTexture(slot.texture)
+    this.videoFrames.clear()
     // 이펙트 체인이 컨텍스트별로 들고 있는 VAO 와 노이즈 아틀라스를 먼저 정리한다.
     disposeEffectResources(this.gl)
     this.programs.dispose()

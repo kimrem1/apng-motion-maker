@@ -372,11 +372,12 @@ export function StageOverlay({ scale }: StageOverlayProps) {
           preserveAspectRatio="none"
           aria-hidden="true"
         >
-          {outlines.map((outline) => (
-            <polygon key={`u-${outline.layerId}`} className="stage-mark-under" points={outline.points} vectorEffect="non-scaling-stroke" />
+          {/* 반복 배치한 레이어는 복사본마다 테두리가 하나씩이다. id 만으로는 key 가 겹친다. */}
+          {outlines.map((outline, i) => (
+            <polygon key={`u-${outline.layerId}-${i}`} className="stage-mark-under" points={outline.points} vectorEffect="non-scaling-stroke" />
           ))}
-          {outlines.map((outline) => (
-            <polygon key={`o-${outline.layerId}`} className="stage-mark-over" points={outline.points} vectorEffect="non-scaling-stroke" />
+          {outlines.map((outline, i) => (
+            <polygon key={`o-${outline.layerId}-${i}`} className="stage-mark-over" points={outline.points} vectorEffect="non-scaling-stroke" />
           ))}
         </svg>
       ) : null}

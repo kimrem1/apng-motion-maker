@@ -92,7 +92,7 @@ export function MotionSpeedSection({ layer }: { layer: Layer }) {
                 ? '이 오브제에 걸린 움직임이 아직 없습니다. 왼쪽에서 움직임을 먼저 고르세요.'
                 : stored > 1
                   ? `한 바퀴가 ${cycleSec.toFixed(2)}초입니다. 전체 길이 ${sec.toFixed(2)}초와 초당 프레임은 그대로입니다.`
-                  : '위쪽 속도 슬라이더는 전체 길이를 바꿉니다. 이 값은 전체 길이를 그대로 두고 이 오브제만 빠르게 돌립니다.'
+                  : '모션 탭의 속도 슬라이더는 전체 길이를 바꿉니다. 이 값은 전체 길이를 그대로 두고 이 오브제만 빠르게 돌립니다.'
           }
           onChange={(v) => setLayerMotionRepeat(layer.id, Number(v))}
         />
@@ -121,7 +121,7 @@ export function MotionSpeedSection({ layer }: { layer: Layer }) {
                 ? '한 바퀴만 돌고 마지막 모습에 멈춥니다. 위 배수를 올리면 더 일찍 멈춥니다.'
                 : layer.motionLoop === 'pingPong'
                   ? '한 바퀴 안에서 갔다가 되돌아옵니다. 반복 이음새가 저절로 이어집니다.'
-                  : '아래 「반복」 섹션은 결과물 전체의 재생 방식이고, 이 값은 이 오브제만 바꿉니다.'
+                  : '문서 설정의 「반복」은 결과물 전체의 재생 방식이고, 이 값은 이 오브제만 바꿉니다.'
           }
           onChange={(v) => setLayerMotionLoop(layer.id, v)}
         />
@@ -273,7 +273,7 @@ export function MotionTransferSection({ layer }: { layer: Layer }) {
 
             <p className="mm-field-hint">
               이름 · 크기 · 맞춤 · 보이는 구간 · 담기 배율은 따라가지 않습니다. 받은 쪽의 모션은
-              통째로 대체되고, 그때부터 사용자가 직접 만든 모션으로 취급되므로 EASY 의 세기와 속도
+              통째로 대체되고, 그때부터 사용자가 직접 만든 모션으로 취급되므로 모션 탭의 세기와 속도
               슬라이더는 원본 오브제에만 걸립니다.
             </p>
             {targetIsFolder ? (

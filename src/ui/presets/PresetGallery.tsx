@@ -38,9 +38,14 @@ import {
   resolveTargetLayerId,
 } from '@/state/presetActions.ts'
 import { MAX_COMPARE, usePresetUiStore, type PresetCategoryFilter } from '@/state/presetUi.ts'
-import { SPEED_STEP, pFromSpeed, speedFromP } from '@/state/speedScale.ts'
+import { SPEED_STEP, pFromSpeed, speedFromPSnapped } from '@/state/speedScale.ts'
 import { useUiStore } from '@/state/ui.ts'
-import { CATEGORY_LABELS, EASY_PRESETS, MOTION_PRESETS } from '@/motions/registry.ts'
+import {
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  EASY_PRESETS,
+  MOTION_PRESETS,
+} from '@/motions/registry.ts'
 import { SKIP_TARGET_IDS } from '@/ui/a11y/SkipLinks.tsx'
 import { PresetCard, readPresetMeta, type PresetMeta } from './PresetCard.tsx'
 
@@ -121,7 +126,11 @@ export function PresetGallery() {
   const metaById = useMemo(() => new Map(metas.map((m) => [m.id, m])), [metas])
   const easyIds = useMemo(() => new Set(EASY_PRESETS.map((p) => readPresetMeta(p).id)), [])
 
-  const categories = useMemo(() => Object.entries(CATEGORY_LABELS), [])
+  // 칩은 "처음 만드는 사람이 찾는 순서" 로 놓는다 (registry 의 CATEGORY_ORDER).
+  const categories = useMemo(
+    () => CATEGORY_ORDER.map((value) => [value, CATEGORY_LABELS[value]] as const),
+    [],
+  )
 
   /*
    * 고른 레이어가 글자인가.
@@ -387,6 +396,21 @@ export function PresetGallery() {
   const appliedOnTarget =
     doc.presetRef !== undefined && (presetOwner === undefined || presetOwner === targetLayerId)
 
+  /*
+   * 슬라이더가 지금 모션에 닿지 않는 두 경우. 말없이 무반응이면 고장으로 보인다.
+   * (재적용을 막는 이유는 state/presetActions.ts 의 reapplyTargetId 에 있다.)
+   */
+  const ownerName = presetOwner
+    ? (doc.layers.find((l) => l.id === presetOwner)?.name ?? null)
+    : null
+  const knobNote = !doc.presetRef
+    ? null
+    : doc.presetRef.dirty === true
+      ? '모션을 직접 고친 뒤라 세기와 속도를 움직여도 바로 바뀌지 않습니다. 카드를 다시 누르면 프리셋 값으로 새로 걸립니다.'
+      : !appliedOnTarget && ownerName
+        ? `세기와 속도는 「${ownerName}」에 걸린 모션을 조절합니다. 그 레이어를 고르면 바로 반영됩니다.`
+        : null
+
   const quickList = (ids: readonly string[]): PresetMeta[] =>
     ids.map((id) => metaById.get(id)).filter((m): m is PresetMeta => m !== undefined)
 
@@ -486,7 +510,8 @@ export function PresetGallery() {
             step={SPEED_STEP}
             value={pFromSpeed(speed)}
             onChange={(e) => {
-              setSpeed(speedFromP(Number(e.target.value)))
+              // 1배 근처에서는 1배에 붙는다. 안 붙으면 원래 속도로 되돌리기가 어렵다.
+              setSpeed(speedFromPSnapped(Number(e.target.value)))
               reapplyAppliedPresetSoon()
             }}
             onPointerUp={() => commitMacroNow()}
@@ -495,6 +520,12 @@ export function PresetGallery() {
           />
         </label>
       </div>
+
+      {knobNote ? (
+        <p className="mm-preset-notice" role="status">
+          {knobNote}
+        </p>
+      ) : null}
 
       <p className="mm-preset-help">
         올리면 미리 재생, 누르면 적용됩니다. 키보드는 화살표로 이동, Enter 로 적용, F 로
