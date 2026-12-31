@@ -218,15 +218,17 @@ export function StageOverlay({ scale }: StageOverlayProps) {
      * (ui/canvas/livePlayhead.ts, Inspector.beginEdit 와 같은 이유).
      */
     const at = frameForEdit(ui.playing, ui.playheadFrame)
-    if (ui.playing) {
-      ui.setPlaying(false)
-      ui.setPlayheadFrame(at)
-    }
 
     const point = toCanvas(e)
     const scene = sceneNow(at)
     const hitId = pickLayerAt(scene, point.x, point.y)
+    // 그림이 없는 곳을 눌렀으면 편집이 아니다. 재생을 멈추지 않는다.
     if (!hitId) return
+
+    if (ui.playing) {
+      ui.setPlaying(false)
+      ui.setPlayheadFrame(at)
+    }
 
     const current = useDocumentStore.getState().doc
     const layers = current.layers

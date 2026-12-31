@@ -510,7 +510,9 @@ describe('이음새 없는 루프', () => {
   it('왕복 전용과 1회 재생은 마지막 출력 프레임에서 끝난다', () => {
     for (const preset of MOTION_PRESETS) {
       if (preset.loopSafe === 'seamless') continue
-      const e = emit(preset)
+      // 등장은 다 들어온 뒤 머문다. 머무는 시간을 0 으로 두면 예전 규칙 그대로다.
+      const rests = preset.params.some((p) => p.key === 'rest')
+      const e = emit(preset, rests ? { params: { rest: 0 } } : {})
       // 트랙이 없는 프리셋(쿵 충격, 픽셀 흘러내림)은 검사 대상이 아니다.
       // 모디파이어와 이펙트는 마지막 키가 아니라 포락선과 range 로 끝을 정한다.
       if (e.tracks.length === 0) continue
@@ -684,7 +686,7 @@ describe('resolveParams', () => {
   const preset = MOTION_PRESET_BY_ID.get('slide.inFade')!
 
   it('빠진 값은 기본값으로 채운다', () => {
-    expect(resolveParams(preset, {})).toEqual({ direction: 'left', distance: 10 })
+    expect(resolveParams(preset, {})).toEqual({ direction: 'left', distance: 10, rest: 50 })
   })
 
   it('범위를 넘은 숫자는 잘라낸다', () => {
@@ -977,6 +979,96 @@ describe('속도감', () => {
       const pulled = values.slice(0, Math.ceil(values.length / 2)).some((v) => (v - values[0]!) * dir < -1e-6)
       expect(pulled, `${id} 움찔`).toBe(true)
       expect(peakStep(values).ratio, `${id} 프레임당 최대 이동`).toBeLessThan(0.25)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 등장 뒤에 머무는 시간
+// ---------------------------------------------------------------------------
+
+/**
+ * 등장은 기본이 반복이다. 머무는 구간이 없으면 다 들어온 그림이 한 프레임도 서 있지
+ * 못하고 처음으로 돌아간다. 여기서는 "머문다" 와 "그 때문에 등장이 빨라지지 않았다"
+ * 를 함께 잰다.
+ */
+describe('등장 뒤에 머무는 시간', () => {
+  const RESTING = MOTION_PRESETS.filter((p) => p.params.some((s) => s.key === 'rest'))
+
+  /** 마지막 키의 프레임. 그 뒤로는 값이 그대로다. */
+  function arrival(e: PresetEmission): number {
+    return Math.max(...e.tracks.map((t) => t.keys[t.keys.length - 1]!.f))
+  }
+
+  it('등장과 글자 등장은 전부 머무는 시간을 갖고, 다른 분류는 갖지 않는다', () => {
+    for (const preset of MOTION_PRESETS) {
+      const expected = preset.category === 'appear' || preset.category === 'text'
+      expect(RESTING.includes(preset), preset.id).toBe(expected)
+    }
+    expect(RESTING).toHaveLength(19 + 19)
+  })
+
+  it('기본값에서는 길이의 절반쯤에 도착하고 나머지는 서 있다', () => {
+    for (const preset of RESTING) {
+      const e = emit(preset)
+      const at = arrival(e)
+      expect(at, preset.id).toBeLessThan(e.durationFrames - 1)
+      expect(at / e.durationFrames, preset.id).toBeGreaterThan(0.4)
+      expect(at / e.durationFrames, preset.id).toBeLessThan(0.55)
+      // 서 있는 동안 값이 한 프레임도 변하지 않는다.
+      for (const t of e.tracks) {
+        const settled = evalTrack(t, at)
+        for (let f = at; f < e.durationFrames; f += 1) {
+          expect(evalTrack(t, f), `${preset.id} ${t.prop} @${f}`).toBe(settled)
+        }
+      }
+    }
+  })
+
+  it('머무는 시간을 넣어도 움직임 길이는 0 으로 둔 절반 길이와 같다', () => {
+    // 기본 길이는 움직임 길이를 두 배로 늘린 값이다. 움직임이 빨라졌다면 여기서 갈린다.
+    for (const preset of RESTING) {
+      const withRest = emit(preset)
+      const half = emit(preset, { durationFrames: Math.round(withRest.durationFrames / 2), params: { rest: 0 } })
+      expect(Math.abs(arrival(withRest) - arrival(half)), preset.id).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('노브를 올리면 일찍 도착하고, 0 이면 마지막 출력 프레임에 도착한다', () => {
+    for (const preset of RESTING) {
+      const none = emit(preset, { params: { rest: 0 } })
+      const some = emit(preset, { params: { rest: 30 } })
+      const most = emit(preset, { params: { rest: 80 } })
+      expect(arrival(none), preset.id).toBe(none.durationFrames - 1)
+      expect(arrival(some), preset.id).toBeLessThan(arrival(none))
+      expect(arrival(most), preset.id).toBeLessThan(arrival(some))
+      // 길이는 노브가 아니라 기준선이 정한다.
+      expect(some.durationFrames, preset.id).toBe(none.durationFrames)
+      expect(most.durationFrames, preset.id).toBe(none.durationFrames)
+    }
+  })
+
+  it('아주 짧은 길이에서도 키가 겹치거나 길이를 넘지 않는다', () => {
+    for (const preset of RESTING) {
+      for (const frames of [2, 3, 5]) {
+        const e = emit(preset, { durationFrames: frames, params: { rest: 80 } })
+        // 지지직 조합은 길이를 노이즈 홀드(2프레임)의 배수로 올린다. 그 한 프레임은 허용한다.
+        expect(e.durationFrames, `${preset.id} ${frames}`).toBeLessThanOrEqual(Math.max(frames, 4) + 1)
+        for (const t of e.tracks) {
+          for (let i = 1; i < t.keys.length; i += 1) {
+            expect(t.keys[i]!.f, `${preset.id} ${t.prop}`).toBeGreaterThan(t.keys[i - 1]!.f)
+          }
+        }
+      }
+    }
+  })
+
+  it('지지직 등장은 머무는 동안 화면을 깨지 않는다', () => {
+    const e = emit(MOTION_PRESET_BY_ID.get('combo.popGlitchIn')!)
+    const at = arrival(e)
+    expect(e.effects?.length).toBeGreaterThan(0)
+    for (const fx of e.effects ?? []) {
+      expect(fx.range, fx.id).toEqual([0, at])
     }
   })
 })

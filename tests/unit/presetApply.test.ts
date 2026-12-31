@@ -474,3 +474,56 @@ describe('담기 기준 배율', () => {
     expect(back).toBe(first)
   })
 })
+
+// ---------------------------------------------------------------------------
+// 머무는 시간이 생기기 전의 문서
+// ---------------------------------------------------------------------------
+
+describe('머무는 시간이 생기기 전에 저장한 문서', () => {
+  const arrival = (tracks: { keys: { f: number }[] }[]): number =>
+    Math.max(...tracks.map((t) => t.keys[t.keys.length - 1]!.f))
+
+  it('옛 기준선으로 다시 적용해도 등장이 빨라지지 않고 뒤에 머무는 구간만 붙는다', () => {
+    // 옛 문서의 기준선 0.64초는 움직임 길이다. 그대로 쓰면 0.32초 만에 들어온다.
+    const old: MotionProject = {
+      ...doc,
+      presetRef: { id: 'zoom.pop', macro: { speed: 1, strength: 0.5 }, dirty: false, baseSec: 0.64 },
+    }
+    const fresh = apply('zoom.pop')
+    const again = apply('zoom.pop', { doc: old })
+    expect(again.durationFrames).toBe(fresh.durationFrames)
+    expect(arrival(again.tracks)).toBe(arrival(fresh.tracks))
+    expect(again.baseSec).toBeCloseTo(1.28, 9)
+  })
+
+  it('지금 문서는 몇 번을 다시 적용해도 기준선이 늘어나지 않는다', () => {
+    useDocumentStore.getState().replaceDocument(doc)
+    const store = useDocumentStore.getState()
+    let current = store.doc
+    for (let i = 0; i < 3; i += 1) {
+      const r = applyPresetToLayer({ doc: current, layerId: L, presetId: 'zoom.pop', strength: 0.5, speed: 1 })
+      useDocumentStore.getState().applyPresetTracks({
+        layerId: L,
+        presetId: 'zoom.pop',
+        tracks: r.tracks,
+        modifiers: r.modifiers,
+        durationFrames: r.durationFrames,
+        baseSec: r.baseSec,
+        baseFps: r.baseFps,
+        macro: { speed: 1, strength: 0.5 },
+      })
+      current = useDocumentStore.getState().doc
+      expect(current.presetRef?.restBase).toBe(true)
+      expect(current.presetRef?.baseSec).toBeCloseTo(1.28, 9)
+      expect(current.timeline.durationFrames).toBe(32)
+    }
+  })
+
+  it('머무는 시간이 없는 프리셋의 옛 기준선은 건드리지 않는다', () => {
+    const old: MotionProject = {
+      ...doc,
+      presetRef: { id: 'zoom.punch', macro: { speed: 1, strength: 0.5 }, dirty: false, baseSec: 0.72 },
+    }
+    expect(apply('zoom.punch', { doc: old }).baseSec).toBeCloseTo(0.72, 9)
+  })
+})

@@ -221,11 +221,17 @@ function layerBaseScale(
   return { sx: fit.sx * k, sy: fit.sy * k }
 }
 
+/** 기준 배율의 이 비율 아래로 줄어든 프레임은 채우기 계산에서 뺀다. */
+const SHRINK_SKIP_RATIO = 0.5
+
 /** 이 레이어가 오버스캔 대상인가. */
 export function isSolverTarget(layer: Layer, policy: SafeZonePolicy): boolean {
   if (policy === 'allowEmpty') return false
   if (!layer.fillsCanvas) return false
   if (!layer.visible) return false
+  // 화면 밖으로 나가는 것이 목적인 모션이다 (밀려 나가기, 카드 뒤집기). 채우려고 들면
+  // 그림을 스무 배까지 키운다. 담기 쪽(isContainTarget)은 처음부터 비켜섰다.
+  if (layer.motionExitsFrame) return false
   // contain / none 은 애초에 캔버스를 채울 의도가 아니다.
   return layer.fit === 'cover' || layer.fit === 'fill'
 }
@@ -770,6 +776,13 @@ export function solveLayerOverscan(
      * 전 구간의 화질만 망가진다. 그래서 비율 계산에서 건너뛴다.
      */
     if (actual <= 1e-9) continue
+    /*
+     * 0 은 아니지만 거의 0 인 프레임도 같다. 톡 튀며 등장은 0.03 배에서 시작하는데,
+     * 그 한두 프레임을 채우려면 서른 배가 필요해 보정이 상한에 붙고 전 구간이 그
+     * 배율로 그려졌다. 기준 배율의 절반 아래로 줄어드는 것은 "작아지는" 모션이지
+     * 채울 대상이 아니다.
+     */
+    if (s0 > 0 && actual < s0 * SHRINK_SKIP_RATIO) continue
 
     /*
      * 모디파이어 여유분은 **부호를 보존한 채** 양 끝(±)에서 잰다.

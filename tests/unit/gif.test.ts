@@ -397,3 +397,158 @@ describe('encodeGif 부가 동작', () => {
     ).rejects.toThrow()
   })
 })
+
+/**
+ * 투명 배경 위의 어두운 색.
+ *
+ * 스티커에서 가장 흔한 그림이 "투명 배경 + 검은 테두리" 다. 한때 양자화가 투명
+ * (0,0,0,0) 과 불투명 검정을 같은 칸으로 합쳐서, 검은 테두리가 통째로 투명 구멍이
+ * 됐다. 색이 팔레트 상한을 넘을 만큼 많을 때만 드러나서 작은 단색 표본으로는
+ * 잡히지 않는다. 그래서 여기서는 색이 많은 그림을 만든다.
+ */
+describe('투명 GIF 의 어두운 색과 밝은 색', () => {
+  const SIZE = 64
+
+  /** 결정론 난수. Math.random 은 쓰지 않는다. */
+  function lcg(seed: number): () => number {
+    let state = seed >>> 0
+    return () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      return state / 0x100000000
+    }
+  }
+
+  /** 밝은 그라데이션 원 + 4px 검은 테두리 + 투명 배경. shift 로 옆으로 민다. */
+  function sticker(shift: number): Uint8Array {
+    const rand = lcg(9)
+    const out = new Uint8Array(SIZE * SIZE * 4)
+    const cx = SIZE / 2 + shift
+    const cy = SIZE / 2
+    const radius = SIZE * 0.36
+    for (let y = 0; y < SIZE; y += 1) {
+      for (let x = 0; x < SIZE; x += 1) {
+        const i = (y * SIZE + x) * 4
+        const d = Math.hypot(x - cx, y - cy)
+        if (d > radius + 4) continue
+        out[i + 3] = 255
+        if (d > radius) continue
+        out[i] = 150 + Math.floor((x / SIZE) * 105)
+        out[i + 1] = 150 + Math.floor((y / SIZE) * 105)
+        out[i + 2] = 150 + Math.floor(rand() * 105)
+      }
+    }
+    return out
+  }
+
+  const isBlack = (rgba: Uint8Array, p: number): boolean =>
+    rgba[p * 4 + 3] === 255 && rgba[p * 4] === 0 && rgba[p * 4 + 1] === 0 && rgba[p * 4 + 2] === 0
+
+  it('검은 테두리가 투명 구멍으로 뚫리지 않고 어두운 색으로 남는다', async () => {
+    const sources = [0, 1, 2, 3].map((shift) => sticker(shift))
+    const bytes = await encodeGif(
+      sources.map((rgba) => ({ rgba, delayMs: 50 })),
+      { width: SIZE, height: SIZE, loopCount: 0, maxColors: 128, transparent: true, dither: 0.5 },
+    )
+    const file = parseGifFrames(bytes)
+
+    let outline = 0
+    for (let f = 0; f < sources.length; f += 1) {
+      const frame = file.frames[f]!
+      for (let p = 0; p < SIZE * SIZE; p += 1) {
+        if (!isBlack(sources[f]!, p)) continue
+        outline += 1
+        const idx = frame.indices[p]!
+        expect(idx, `프레임 ${f} 픽셀 ${p}`).not.toBe(0)
+        const color = file.globalPalette[idx]!
+        expect(Math.max(color[0]!, color[1]!, color[2]!), `프레임 ${f} 픽셀 ${p}`).toBeLessThan(48)
+      }
+    }
+    expect(outline).toBeGreaterThan(500)
+  })
+
+  it('대표 프레임에 없던 어두운 색도 구멍이 되지 않는다', async () => {
+    // 팔레트 표본은 최대 16장이다. 18장 가운데 표본에 안 걸리는 한 장에만 검정을 둔다.
+    const bright = (): Uint8Array => {
+      const out = new Uint8Array(SIZE * SIZE * 4)
+      for (let p = 0; p < SIZE * SIZE; p += 1) {
+        const x = p % SIZE
+        if (x >= SIZE / 2) continue
+        out[p * 4] = 200 + (p % 50)
+        out[p * 4 + 1] = 180 + (x % 60)
+        out[p * 4 + 2] = 160
+        out[p * 4 + 3] = 255
+      }
+      return out
+    }
+    const frames = Array.from({ length: 18 }, bright)
+    const odd = 4
+    for (let p = 0; p < 16; p += 1) {
+      frames[odd]![p * 4] = 0
+      frames[odd]![p * 4 + 1] = 0
+      frames[odd]![p * 4 + 2] = 0
+    }
+    const bytes = await encodeGif(
+      frames.map((rgba) => ({ rgba, delayMs: 50 })),
+      { width: SIZE, height: SIZE, loopCount: 0, maxColors: 64, transparent: true, dither: 0 },
+    )
+    const file = parseGifFrames(bytes)
+    for (let p = 0; p < 16; p += 1) {
+      expect(file.frames[odd]!.indices[p], `픽셀 ${p}`).not.toBe(0)
+    }
+  })
+
+  it('투명 픽셀이 한 장도 없는 그림에서 흰색이 사라지지 않는다', async () => {
+    // 위 절반은 순백, 아래 절반은 색이 많은 사진. 한때 팔레트의 마지막 색(가장 밝은 색)이
+    // 투명 자리를 비우느라 잘려 나가 흰색이 살구색으로 바뀌었다.
+    const rand = lcg(5)
+    const rgba = new Uint8Array(SIZE * SIZE * 4)
+    for (let y = 0; y < SIZE; y += 1) {
+      for (let x = 0; x < SIZE; x += 1) {
+        const i = (y * SIZE + x) * 4
+        rgba[i + 3] = 255
+        if (y < SIZE / 2) {
+          rgba[i] = 255
+          rgba[i + 1] = 255
+          rgba[i + 2] = 255
+        } else {
+          rgba[i] = Math.floor((x / SIZE) * 255)
+          rgba[i + 1] = Math.floor(((y - SIZE / 2) / (SIZE / 2)) * 255)
+          rgba[i + 2] = Math.floor(rand() * 256)
+        }
+      }
+    }
+    for (const maxColors of [32, 64, 128, 256]) {
+      const bytes = await encodeGif([{ rgba, delayMs: 50 }], {
+        width: SIZE, height: SIZE, loopCount: 0, maxColors, transparent: true, dither: 0,
+      })
+      const file = parseGifFrames(bytes)
+      const color = file.globalPalette[file.frames[0]!.indices[0]!]!
+      expect(Math.min(color[0]!, color[1]!, color[2]!), `${maxColors}색`).toBeGreaterThanOrEqual(245)
+      expect(file.globalPalette.length, `${maxColors}색`).toBeLessThanOrEqual(maxColors)
+    }
+  })
+
+  it('같은 색은 어느 프레임에서든 같은 인덱스로 간다', async () => {
+    // 멈춰 있는 픽셀의 인덱스가 프레임마다 바뀌면 그 자리가 깜빡인다.
+    const still = (extra: number): Uint8Array => {
+      const out = new Uint8Array(SIZE * SIZE * 4)
+      for (let p = 0; p < SIZE * SIZE; p += 1) {
+        const v = p < SIZE ? 110 : (p * 7 + extra * 13) % 256
+        out[p * 4] = v
+        out[p * 4 + 1] = v
+        out[p * 4 + 2] = v
+        out[p * 4 + 3] = 255
+      }
+      return out
+    }
+    const bytes = await encodeGif(
+      [0, 1, 2].map((n) => ({ rgba: still(n), delayMs: 50 })),
+      { width: SIZE, height: SIZE, loopCount: 0, maxColors: 32, transparent: true, dither: 0 },
+    )
+    const file = parseGifFrames(bytes)
+    const first = file.frames[0]!.indices[0]
+    for (const frame of file.frames) {
+      for (let p = 0; p < SIZE; p += 1) expect(frame.indices[p]).toBe(first)
+    }
+  })
+})

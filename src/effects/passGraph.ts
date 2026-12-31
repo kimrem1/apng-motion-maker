@@ -267,6 +267,28 @@ export interface EffectChainInput {
   >
   projectSeed: number
   nodeId: string
+  /**
+   * 그리는 크기 / 문서 캔버스 크기. px 단위 파라미터에 곱한다. 생략하면 1 이다.
+   *
+   * 내보내기에서 크기를 줄이면 그림은 절반이 되는데 "줄 간격 3px", "번지는 반경 24px"
+   * 은 그대로라 효과만 두 배로 굵어졌다. 화면에서 본 것과 파일이 달라진다.
+   */
+  pxScale?: number
+}
+
+/** px 단위 파라미터를 그리는 크기에 맞춘다. 범위 검사는 문서 단위에서 이미 끝났다. */
+export function scalePxParams(
+  def: EffectDef,
+  params: Record<string, number>,
+  pxScale: number | undefined,
+): Record<string, number> {
+  if (pxScale === undefined || !(pxScale > 0) || pxScale === 1) return params
+  const out = { ...params }
+  for (const spec of def.params) {
+    const v = out[spec.key]
+    if (spec.unit === 'px' && typeof v === 'number') out[spec.key] = v * pxScale
+  }
+  return out
 }
 
 /** 이 프레임에 실제로 그릴 이펙트가 있는가. */
@@ -299,7 +321,7 @@ export function runEffectChain(deps: EffectChainDeps, input: EffectChainInput): 
       def,
       instance,
       order: order < 0 ? EFFECT_DEFS.length : order,
-      params: resolveEffectParams(def, instance, frame),
+      params: scalePxParams(def, resolveEffectParams(def, instance, frame), input.pxScale),
     })
   }
   if (active.length === 0) return false

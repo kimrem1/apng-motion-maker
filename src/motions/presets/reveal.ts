@@ -30,6 +30,8 @@ import { createRevealSpec } from '@/core/reveal.ts'
 import type { RevealMode } from '@/core/types.ts'
 import type { MotionPreset, PresetEmission } from '@/motions/types.ts'
 import {
+  REST_PARAM,
+  arriveFrame,
   bool,
   buildKeys,
   clamp,
@@ -41,6 +43,7 @@ import {
   resolveSpan,
   str,
   track,
+  withRest,
 } from './shared.ts'
 
 // ---------------------------------------------------------------------------
@@ -147,14 +150,15 @@ const wipeIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 700,
+  defaultDurationMs: withRest(700),
   params: [
     { key: 'direction', label: '지나가는 방향', type: 'select', options: WIPE_OPTIONS, default: 'left' },
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 60, step: 1, unit: '%', default: 8 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(700))
+    const end = arriveFrame(span, ctx)
     const mode = wipeMode(str(ctx.params, 'direction', 'left'), 'left')
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 8) / 100)
     const tracks = revealTracks(end, ctx.strength, false, false)
@@ -177,14 +181,15 @@ const doorIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'axis', label: '열리는 방향', type: 'select', options: SPLIT_OPTIONS, default: 'splitX' },
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 60, step: 1, unit: '%', default: 5 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const mode = wipeMode(str(ctx.params, 'axis', 'splitX'), 'splitX')
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 5) / 100)
     const tracks = revealTracks(end, ctx.strength, false, false)
@@ -207,14 +212,15 @@ const irisIn: MotionPreset = {
   overscan: 'auto',
   easy: false,
   size: 'light',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 80, step: 1, unit: '%', default: 12 },
     { key: 'fade', label: '함께 또렷해지기', type: 'boolean', default: false },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 12) / 100)
     const tracks = revealTracks(end, ctx.strength, bool(ctx.params, 'fade', false), false)
     return {
@@ -236,14 +242,15 @@ const blindsIn: MotionPreset = {
   overscan: 'auto',
   easy: false,
   size: 'light',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'slats', label: '칸 수', type: 'number', min: 2, max: 40, step: 1, default: 10 },
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 60, step: 1, unit: '%', default: 6 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const slats = Math.round(clamp(num(ctx.params, 'slats', 10), 2, 40))
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 6) / 100)
     const tracks = revealTracks(end, ctx.strength, false, false)
@@ -273,14 +280,15 @@ const cardIn: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'angle', label: '시작 각도', type: 'number', min: 30, max: 88, step: 1, unit: '도', default: 82 },
     { key: 'depth', label: '원근 세기', type: 'number', min: 1, max: 8, step: 0.5, default: 2.5 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const angle = clamp(num(ctx.params, 'angle', 82) * gainOf(ctx.strength), 10, 88)
     const fadeEnd = clamp(Math.round(end * 0.4), 1, end)
 
@@ -315,14 +323,15 @@ const unfoldIn: MotionPreset = {
   overscan: 'allowEmpty',
   easy: false,
   size: 'normal',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'angle', label: '눕는 각도', type: 'number', min: 20, max: 85, step: 1, unit: '도', default: 70 },
     { key: 'lift', label: '들리는 거리', type: 'number', min: 0, max: 20, step: 1, unit: '%', default: 6 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
     const angle = clamp(num(ctx.params, 'angle', 70) * gain, 10, 85)
     const lift = clamp(num(ctx.params, 'lift', 6) * gain, 0, 30)
@@ -770,15 +779,16 @@ const inkIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'grain', label: '얼룩 잘기', type: 'number', min: 2, max: 40, step: 1, default: 12 },
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 80, step: 1, unit: '%', default: 22 },
     { key: 'fade', label: '함께 또렷해지기', type: 'boolean', default: false },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const slats = Math.round(clamp(num(ctx.params, 'grain', 12), 2, 40))
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 22) / 100)
     const tracks = revealTracks(end, ctx.strength, bool(ctx.params, 'fade', false), false)
@@ -810,14 +820,15 @@ const fanIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 850,
+  defaultDurationMs: withRest(850),
   params: [
     { key: 'edge', label: '경계 흐림', type: 'number', min: 0, max: 60, step: 1, unit: '%', default: 4 },
     { key: 'reverse', label: '반대쪽부터', type: 'boolean', default: false },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 850)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(850))
+    const end = arriveFrame(span, ctx)
     const softness = edgeSoftness(ctx.strength, num(ctx.params, 'edge', 4) / 100)
     const tracks = revealTracks(end, ctx.strength, false, false)
     return {
@@ -889,15 +900,16 @@ const hingeIn: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'hinge', label: '고정되는 변', type: 'select', options: HINGE_OPTIONS, default: 'top' },
     { key: 'angle', label: '젖혀지는 각도', type: 'number', min: 30, max: 120, step: 5, unit: '도', default: 100 },
     { key: 'depth', label: '원근 세기', type: 'number', min: 1, max: 8, step: 0.5, default: 3.5 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const hinge = hingeOf(str(ctx.params, 'hinge', 'top'))
     /*
      * 90 도를 넘겨 둔다. 정확히 90 도에서 시작하면 첫 프레임이 완전히 사라져

@@ -27,17 +27,19 @@ import { createCharAnimSpec } from '@/core/charAnim.ts'
 import type { CharEase, CharInMode, CharOrder } from '@/core/types.ts'
 import type { MotionPreset, PresetEmission } from '@/motions/types.ts'
 import {
+  REST_PARAM,
+  arriveFrame,
   bool,
   buildKeys,
   clamp,
   emitDuration,
   gainOf,
-  lastFrame,
   loopFor,
   num,
   resolveSpan,
   str,
   track,
+  withRest,
 } from './shared.ts'
 
 /** 등장 순서 선택지. 프리셋마다 같은 목록을 쓴다. */
@@ -114,7 +116,8 @@ function textPreset(args: {
     ...(args.textOnly ? { textOnly: true } : {}),
     easy: true,
     size: args.size ?? 'light',
-    defaultDurationMs: args.durationMs,
+    // 글자가 다 들어온 뒤 읽을 틈이 있어야 한다 (shared.ts 의 REST_PARAM).
+    defaultDurationMs: withRest(args.durationMs),
     params: [
       { key: 'order', label: '들어오는 순서', type: 'select', options: [...ORDER_OPTIONS], default: args.order ?? 'forward' },
       { key: 'stagger', label: '글자 시간차', type: 'number', min: 0, max: 1, step: 0.05, default: args.stagger },
@@ -132,10 +135,11 @@ function textPreset(args: {
           ]
         : []),
       { key: 'fade', label: '흐리게 시작', type: 'boolean', default: args.fade ?? true },
+      REST_PARAM,
     ],
     emit(ctx): PresetEmission {
-      const span = resolveSpan(ctx, args.durationMs)
-      const end = lastFrame(span, 'once')
+      const span = resolveSpan(ctx, withRest(args.durationMs))
+      const end = arriveFrame(span, ctx)
       const gain = gainOf(ctx.strength)
 
       const distance = hasDistance

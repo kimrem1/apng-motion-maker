@@ -16,6 +16,8 @@
 
 import type { MotionPreset, PresetEmission } from '@/motions/types.ts'
 import {
+  REST_PARAM,
+  arriveFrame,
   buildKeys,
   clamp,
   emitDuration,
@@ -28,6 +30,7 @@ import {
   spread,
   str,
   track,
+  withRest,
   type KeyPoint,
 } from './shared.ts'
 
@@ -421,14 +424,15 @@ const dropBounceIn: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'light',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'distance', label: '떨어지는 높이', type: 'number', min: 5, max: 80, step: 1, unit: '%', default: 40 },
     { key: 'bounce', label: '튕기는 정도', type: 'number', min: 0, max: 0.6, step: 0.02, default: 0.3 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const d = clamp(num(ctx.params, 'distance', 40) * gainOf(ctx.strength), 2, 120)
     const b = clamp(num(ctx.params, 'bounce', 0.3), 0, 0.7)
 
@@ -454,7 +458,7 @@ const spinIn: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 820,
+  defaultDurationMs: withRest(820),
   params: [
     { key: 'angle', label: '도는 각도', type: 'number', min: 30, max: 720, step: 15, unit: '도', default: 180 },
     {
@@ -468,10 +472,11 @@ const spinIn: MotionPreset = {
       default: 'cw',
     },
     { key: 'from', label: '시작 크기', type: 'number', min: 0.05, max: 0.9, step: 0.05, default: 0.3 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 820)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(820))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
     const sign = str(ctx.params, 'direction', 'cw') === 'ccw' ? -1 : 1
     const angle = clamp(num(ctx.params, 'angle', 180) * gain, 10, 1080)
@@ -502,14 +507,15 @@ const blurIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'blur', label: '흐린 정도', type: 'number', min: 2, max: 40, step: 1, unit: 'px', default: 14 },
     { key: 'zoom', label: '당겨지는 정도', type: 'number', min: 0, max: 30, step: 1, unit: '%', default: 6 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
     const blur = clamp(num(ctx.params, 'blur', 14) * gain, 0.5, 60)
     const zoom = clamp(num(ctx.params, 'zoom', 6) * gain, 0, 45) / 100

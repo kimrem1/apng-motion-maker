@@ -417,8 +417,24 @@ export function fpsToGifDelayMs(fps: number): number {
  */
 export function gifFrameDelayMs(fps: number, index: number): number {
   const at = (i: number): number => Math.round((i * 100) / fps)
-  // 0 은 브라우저가 제멋대로(대개 100ms) 바꿔 재생한다. 최소 1/100초다.
-  return Math.max(1, at(index + 1) - at(index)) * 10
+  /*
+   * 최소 2/100초다. 브라우저는 10ms 이하의 지연을 100ms 로 바꿔 재생한다.
+   * 60fps 는 격자에서 2,1,2,2,1,2 가 되는데, 그 1 이 전부 100ms 가 되어 세 프레임마다
+   * 덜컥거리고 전체가 세 배 가까이 느려진다. WebP 가 20ms 를 하한으로 두는 것과 같은
+   * 이유다 (webp/encoder.ts MIN_FRAME_DURATION_MS). 50fps 이하는 영향이 없다.
+   */
+  return Math.max(2, at(index + 1) - at(index)) * 10
+}
+
+/**
+ * index 번째 WebP 프레임의 지연(ms). WebP 는 1ms 격자다.
+ *
+ * GIF 와 같은 규칙이다. 모든 프레임에 같은 1000/fps 를 넘기면 같은 방향으로만
+ * 반올림되어 30fps 가 33ms 씩 1% 빨라진다. 누적 시각을 격자에 맞춰 그 차이를 쓴다.
+ */
+export function webpFrameDurationMs(fps: number, index: number): number {
+  const at = (i: number): number => Math.round((i * 1000) / fps)
+  return Math.max(1, at(index + 1) - at(index))
 }
 
 export interface LoopMapping {
@@ -509,8 +525,22 @@ export function renderPointOf(doc: MotionProject, frame: number): { doc: MotionP
   if (!source) return { doc, sec: frameToSec(frame + 0.5, doc.timeline.fps) }
   const total = source.timeline.durationFrames
   const outTotal = Math.max(1, doc.timeline.durationFrames)
-  // 길이 비율로 편다. 출력 한 바퀴가 원본 한 바퀴에 고르게 걸쳐야 반복 이음새가 맞는다.
-  const at = Math.min(total - 1, Math.max(0, Math.round((frame * total) / outTotal)))
+  /*
+   * 반복은 길이 비율로 편다. 출력 한 바퀴가 원본 한 바퀴에 고르게 걸쳐야 이음새가 맞는다.
+   *
+   * 한 번만 재생과 왕복은 다르다. 마지막 출력 프레임이 원본의 마지막 프레임이어야
+   * 한다. 한 번만 재생한 파일은 마지막 프레임에서 영원히 멈추므로, 거기 못 닿으면
+   * 사라짐이 덜 사라진 채로, 등장이 덜 들어온 채로 굳는다. 왕복은 반환점이 당겨진다.
+   */
+  const mode = source.timeline.loop.mode
+  const seamed = mode === 'loop' || mode === 'loopWithHold' || outTotal < 2
+  const at = Math.min(
+    total - 1,
+    Math.max(
+      0,
+      Math.round(seamed ? (frame * total) / outTotal : (frame * (total - 1)) / (outTotal - 1)),
+    ),
+  )
   return { doc: source, sec: frameToSec(at + 0.5, source.timeline.fps) }
 }
 
@@ -709,6 +739,8 @@ export async function encodeRenderedFrames(args: EncodeArgs): Promise<EncodedBuf
         maxColors: settings.maxColors,
         transparent: settings.transparent,
         dither: settings.dither,
+        // 큰 캔버스에서는 표본을 줄인다. 스트리밍 경로와 같은 예산이다.
+        sampleMax: paletteSampleCount(width, height),
         onProgress,
         signal,
       },
@@ -717,10 +749,9 @@ export async function encodeRenderedFrames(args: EncodeArgs): Promise<EncodedBuf
   }
 
   if (settings.format === 'webp') {
-    const durationMs = fpsToGifDelayMs(fps) // 1000/fps. GIF 전용 이름이지만 계산은 같다.
     const warnings: WebpWarning[] = []
     const bytes = await encodeWebp(
-      frames.map((rgba) => ({ rgba, durationMs })),
+      frames.map((rgba, i) => ({ rgba, durationMs: webpFrameDurationMs(fps, i) })),
       {
         width,
         height,
@@ -1103,7 +1134,7 @@ function createStreamSession(args: {
   }
 
   if (settings.format === 'webp') {
-    const durationMs = fpsToGifDelayMs(fps) // 1000/fps. GIF 전용 이름이지만 계산은 같다.
+    let webpIndex = 0
     const encoder = new WebpStreamEncoder({
       width,
       height,
@@ -1115,7 +1146,11 @@ function createStreamSession(args: {
     })
     return {
       session: {
-        add: (rgba) => encoder.addFrame({ rgba, durationMs }),
+        add: (rgba) => {
+          const durationMs = webpFrameDurationMs(fps, webpIndex)
+          webpIndex += 1
+          return encoder.addFrame({ rgba, durationMs })
+        },
         // RIFF 헤더에 전체 크기를 써야 해서 먹싱은 마지막에 한 번에 한다.
         drain: () => [],
         finishParts: () => encoder.finishParts(),

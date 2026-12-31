@@ -50,7 +50,13 @@ useDocumentStore.subscribe((state) => {
 function fingerprintOf(layer: Layer): string {
   const shape = layer.shape
   const tracks = layer.tracks
-    .map((t) => `${t.prop}:${t.unit}:${t.keys.map((k) => `${k.f}=${k.v}`).join('/')}`)
+    .map(
+      (t) =>
+        // 곡선까지 담는다. 값만 보면 베지어 핸들을 고친 세트를 슬라이더가 못 알아본다.
+        `${t.prop}:${t.unit}:${t.keys
+          .map((k) => `${k.f}=${k.v}~${k.interp ?? ''}${k.easingPreset ?? ''}${JSON.stringify(k.out ?? '')}${JSON.stringify(k.in ?? '')}`)
+          .join('/')}`,
+    )
     .join(',')
   // 가리기와 원근을 통째로 담는다. 일부만 담으면 경계 흐림 하나 바꾼 세트를
   // 슬라이더가 못 알아보고 그대로 갈아끼운다.
@@ -79,6 +85,16 @@ function fingerprintOf(layer: Layer): string {
     anchor,
     layer.modifiers.length,
     own,
+    // 모션 배수, 반복 배치, 클리핑, 부모. 하나라도 걸었으면 손댄 세트다.
+    JSON.stringify([
+      layer.motionRepeat ?? null,
+      layer.motionLoop ?? null,
+      layer.repeat ?? null,
+      layer.clipToBelow ?? null,
+      layer.clipInvert ?? null,
+      layer.matteOnly ?? null,
+      layer.parentId ?? null,
+    ]),
   ].join('|')
 }
 
@@ -206,7 +222,8 @@ export function applyShapeScene(sceneId: string, live = false): ShapeApplyReport
    * 사용자가 길이를 직접 입력했다는 것은 "이 길이를 지켜 달라" 는 뜻이고,
    * 세트가 그 길이를 자기 기본 길이로 덮으면 그 선언이 무너진다.
    */
-  const pinned = doc.timeline.durationPinned === true
+  // 컷이 여러 개면 길이는 컷 합계다. 세트가 덮으면 컷과 길이가 어긋난다 (motions/apply.ts 와 같은 규칙).
+  const pinned = doc.timeline.durationPinned === true || (doc.cuts?.length ?? 0) > 1
   const fitFrames = reused
     ? // 못박은 문서라면 처음에 잰 길이가 없어도 지금 길이에 맞춘다. 못박기가
       // hardFit 으로 늘어남을 막으므로 이 값은 왕복해도 흘러가지 않는다.

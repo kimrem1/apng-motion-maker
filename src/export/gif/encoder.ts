@@ -22,6 +22,8 @@ export interface GifOptions {
   maxColors: number // 64 | 128 | 256
   transparent: boolean // 투명 배경 유지 여부
   dither: number // 0 = 끔, 1 = 최대
+  /** 팔레트 표본으로 쓸 프레임 수 상한. 생략하면 SAMPLE_FRAME_MAX 다. */
+  sampleMax?: number
   onProgress?: (done: number, total: number) => void
   signal?: AbortSignal
 }
@@ -85,6 +87,14 @@ export class GifStreamEncoder {
   private readonly format: GifencFormat
   private readonly encoder = GIFEncoder()
   private readonly repeat: number
+  /**
+   * 투명 모드의 색 -> 인덱스 캐시. 키는 rgb565 다.
+   *
+   * 인코더 수명 동안 유지한다. 프레임마다 새로 만들면 같은 색이 프레임에 따라 다른
+   * 인덱스로 갈 수 있다. 값은 처음 본 픽셀이 아니라 **칸의 대표색**으로 정하므로
+   * 스캔 순서와도 무관하다 (mapTransparent).
+   */
+  private readonly indexCache: Int16Array | null
   private added = 0
   private finished = false
 
@@ -99,8 +109,9 @@ export class GifStreamEncoder {
     }
     this.opts = opts
     this.palette = palette
-    this.format = opts.transparent ? 'rgba4444' : 'rgb565'
+    this.format = 'rgb565'
     this.repeat = loopCountToRepeat(opts.loopCount)
+    this.indexCache = opts.transparent ? new Int16Array(1 << 16).fill(-1) : null
   }
 
   /** 지금까지 쌓인 출력 바이트. 파이프라인이 출력 폭주를 감시할 때 쓴다. */
@@ -123,7 +134,9 @@ export class GifStreamEncoder {
     }
 
     const prepared = prepareFrame(frame.rgba, width, height, dither, transparent)
-    const indexed = applyPalette(prepared, this.palette, this.format)
+    const indexed = this.indexCache
+      ? mapTransparent(prepared, this.palette, this.indexCache)
+      : applyPalette(prepared, this.palette, this.format)
 
     const frameOpts: GifencWriteFrameOptions = {
       // delayMs 는 fps 에서 계산된 값을 그대로 넘긴다. 센티초 변환은 gifenc 몫이다.
@@ -213,7 +226,10 @@ export async function encodeGif(
   onProgress?.(0, total)
 
   // 1) ~ 3) 대표 샘플에서 글로벌 팔레트를 만든다.
-  const sampleIndices = pickSampleIndices(total, SAMPLE_FRAME_MAX)
+  const sampleIndices = pickSampleIndices(
+    total,
+    Math.max(1, Math.min(SAMPLE_FRAME_MAX, Math.round(opts.sampleMax ?? SAMPLE_FRAME_MAX))),
+  )
   const palette = buildPaletteFromFrames(
     sampleIndices.map((i) => frames[i]?.rgba ?? new Uint8Array(bytesPerFrame)),
     { width, height, maxColors, transparent, dither },
@@ -304,23 +320,119 @@ export function buildGlobalPalette(
     return palette
   }
 
-  const raw = quantize(sample, colors, {
-    format: 'rgba4444',
-    oneBitAlpha: ALPHA_THRESHOLD,
-    clearAlpha: true,
-    clearAlphaColor: 0,
-    clearAlphaThreshold: 0,
-  })
-
-  // quantize 가 만든 투명 항목은 버린다. 투명은 우리가 0번에 하나만 둔다.
-  const opaque = raw
-    .filter((c) => (c[3] ?? 255) !== 0)
-    .slice(0, colors - 1)
-    .map((c) => [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0, 255])
+  /*
+   * 불투명 픽셀만 골라 양자화한다. 투명 픽셀을 함께 넣으면 안 된다.
+   *
+   * gifenc 의 양자화는 비슷한 색을 합칠 때 알파를 보지 않는다. 투명 (0,0,0,0) 과
+   * 불투명 검정 (0,0,0,255) 은 RGB 가 같아서 가장 먼저 합쳐지고, 합친 칸의 평균
+   * 알파가 절반 아래면 통째로 투명 항목이 된다. 그러면 검정이 설 자리가 팔레트에서
+   * 사라져, 검은 외곽선이 전부 투명 구멍으로 뚫린다. 스티커에 가장 흔한 그림이
+   * "투명 배경 + 검은 테두리" 라 그대로 두면 안 되는 결함이었다.
+   *
+   * 같이 고쳐지는 것이 하나 더 있다. 투명 픽셀이 한 장도 없는 그림에서는 양자화가
+   * 불투명 색을 colors 개 꽉 채워 돌려주는데, 0번을 투명으로 비우려고 마지막 하나를
+   * 잘라 냈다. 순서상 마지막은 가장 밝은 색이라 흰색이 사라졌다. 처음부터 colors - 1
+   * 개만 뽑으면 버릴 것이 없다.
+   */
+  const opaqueOnly = opaquePixels(sample)
+  const opaque =
+    opaqueOnly.length === 0
+      ? []
+      : quantize(opaqueOnly, Math.max(1, colors - 1), { format: 'rgb565' }).map((c) => [
+          c[0] ?? 0,
+          c[1] ?? 0,
+          c[2] ?? 0,
+          255,
+        ])
 
   if (opaque.length === 0) opaque.push([0, 0, 0, 255])
 
   return [[0, 0, 0, 0], ...opaque]
+}
+
+/**
+ * 불투명 픽셀만 모은 새 버퍼.
+ * gifenc 는 버퍼 전체를 픽셀로 읽으므로(`new Uint32Array(rgba.buffer)`) 길이가 딱 맞는
+ * 새 배열이어야 한다. 알파는 스냅 전일 수 있어 임계값으로 가른다.
+ */
+function opaquePixels(sample: Uint8Array): Uint8Array {
+  let count = 0
+  for (let i = 3; i < sample.length; i += 4) {
+    if ((sample[i] ?? 0) > ALPHA_THRESHOLD) count += 1
+  }
+  const out = new Uint8Array(count * 4)
+  let o = 0
+  for (let i = 0; i + 3 < sample.length; i += 4) {
+    if ((sample[i + 3] ?? 0) <= ALPHA_THRESHOLD) continue
+    out[o] = sample[i] ?? 0
+    out[o + 1] = sample[i + 1] ?? 0
+    out[o + 2] = sample[i + 2] ?? 0
+    out[o + 3] = 255
+    o += 4
+  }
+  return out
+}
+
+/**
+ * 투명 모드의 팔레트 매핑. 알파를 스냅한 프레임을 받는다.
+ *
+ * 투명 픽셀은 언제나 0번이고, 불투명 픽셀은 **불투명 항목 안에서만** 가장 가까운
+ * 색을 찾는다. gifenc 의 applyPalette('rgba4444') 는 투명 항목까지 후보에 넣어서,
+ * 팔레트에 어두운 색이 없으면 불투명 검정이 투명으로 떨어졌다. 대표 프레임에 안
+ * 걸린 프레임에만 나오는 어두운 색도 같은 길로 구멍이 됐다.
+ *
+ * 캐시는 rgb565 칸 단위이고, 값은 그 칸의 대표색으로 한 번만 정한다. 처음 스캔된
+ * 픽셀로 정하면 같은 색이 프레임마다 다른 인덱스로 가서 멈춘 영역이 깜빡인다.
+ */
+function mapTransparent(
+  prepared: Uint8Array,
+  palette: GifencPalette,
+  cache: Int16Array,
+): Uint8Array {
+  const count = prepared.length >>> 2
+  const out = new Uint8Array(count)
+  for (let p = 0, i = 0; p < count; p += 1, i += 4) {
+    if ((prepared[i + 3] ?? 0) === 0) {
+      out[p] = TRANSPARENT_INDEX
+      continue
+    }
+    const r5 = (prepared[i] ?? 0) >> 3
+    const g6 = (prepared[i + 1] ?? 0) >> 2
+    const b5 = (prepared[i + 2] ?? 0) >> 3
+    const key = (r5 << 11) | (g6 << 5) | b5
+    let index = cache[key] ?? -1
+    if (index < 0) {
+      // 칸의 대표색. 0 과 255 가 정확히 나오도록 상위 비트를 아래로 복제한다.
+      index = nearestOpaqueIndex(
+        palette,
+        (r5 << 3) | (r5 >> 2),
+        (g6 << 2) | (g6 >> 4),
+        (b5 << 3) | (b5 >> 2),
+      )
+      cache[key] = index
+    }
+    out[p] = index
+  }
+  return out
+}
+
+/** 0번(투명)을 뺀 항목 가운데 RGB 가 가장 가까운 것. 불투명 항목이 없으면 0 이다. */
+function nearestOpaqueIndex(palette: GifencPalette, r: number, g: number, b: number): number {
+  let best = 0
+  let bestDist = Number.POSITIVE_INFINITY
+  for (let i = 1; i < palette.length; i += 1) {
+    const c = palette[i]
+    if (!c) continue
+    const dr = (c[0] ?? 0) - r
+    const dg = (c[1] ?? 0) - g
+    const db = (c[2] ?? 0) - b
+    const dist = dr * dr + dg * dg + db * db
+    if (dist < bestDist) {
+      bestDist = dist
+      best = i
+    }
+  }
+  return best
 }
 
 /**
@@ -345,11 +457,9 @@ function prepareFrame(
 /**
  * 알파를 1비트로 스냅한다. 투명 픽셀은 RGB 까지 0 으로 지운다.
  *
- * RGB 를 지우는 것이 핵심이다. applyPalette('rgba4444') 는 RGBA 유클리드 거리로
- * 최근접 색을 고르는데, 예를 들어 알파 0 인 흰 픽셀 (255,255,255,0) 은
- * 투명 항목 [0,0,0,0] 까지의 거리가 3*255^2 인 반면 불투명 흰색 [255,255,255,255]
- * 까지는 255^2 밖에 안 된다. 그러면 투명해야 할 픽셀이 불투명 흰색으로 매핑된다.
- * RGB 를 0 으로 지우면 투명 항목까지의 거리가 0 이 되어 반드시 인덱스 0 으로 간다.
+ * 투명 픽셀의 RGB 까지 지워 두면 "투명한데 색이 남은" 픽셀이 생기지 않는다.
+ * 매핑(mapTransparent)은 알파만 보고 0번으로 보내므로 RGB 가 무엇이든 결과는 같지만,
+ * 팔레트 표본과 프레임이 같은 규칙을 거쳐야 두 경로가 어긋나지 않는다.
  */
 function snapAlpha(rgba: Uint8Array): void {
   for (let i = 0; i < rgba.length; i += 4) {

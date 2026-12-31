@@ -12,7 +12,10 @@
  */
 
 import { layerRange } from '@/core/cuts.ts'
-import { isMediaLayer, mediaNaturalFrames, mediaRate } from '@/core/media.ts'
+import { mediaBounds, mediaRate } from '@/core/media.ts'
+
+// 예전에는 여기 있었다. 상태 쪽(구간 단축키)도 같은 제한을 써야 해서 core 로 옮겼다.
+export { mediaBounds }
 import type {
   AssetRef,
   Interp,
@@ -183,6 +186,20 @@ export interface TimelineModel {
   fps: number
   durationFrames: number
   rows: TrackRow[]
+  /**
+   * 키의 프레임에 더하면 문서 프레임이 된다 (레이어 시계의 시작점).
+   *
+   * 키는 레이어의 프레임으로 적혀 있다. 영상 편집에서 클립을 뒤로 옮기면 시계도 같이
+   * 가는데, 타임라인이 키를 문서 프레임인 것처럼 그리면 움직임은 100프레임 뒤에서
+   * 재생되는데 키는 0 자리에 그려지고, 클립 줄의 눈금은 막대 밖으로 나가 사라진다.
+   */
+  keyOffset: number
+}
+
+/** 이 레이어의 키를 그릴 때 더할 값. 자기 시계가 없으면 0 이다. */
+export function keyOffsetOf(layer: Pick<Layer, 'timeOffset'>): number {
+  const offset = layer.timeOffset
+  return typeof offset === 'number' && Number.isFinite(offset) ? Math.round(offset) : 0
 }
 
 /**
@@ -235,22 +252,6 @@ export interface ClipRow {
   wave?: { assetId: string; rate: number; loop: boolean; muted: boolean }
 }
 
-/** 영상 / 소리 레이어의 원본이 차지하는 문서 프레임. 그 외 레이어는 null. */
-export function mediaBounds(
-  layer: Layer,
-  assets: readonly AssetRef[],
-  fps: number,
-): { srcStart: number; srcEnd?: number } | null {
-  if (!isMediaLayer(layer)) return null
-  const asset = layer.assetId ? assets.find((a) => a.id === layer.assetId) : undefined
-  const srcStart = Math.round(layer.timeOffset ?? 0)
-  if (!asset || !(asset.durationSec && asset.durationSec > 0) || layer.media?.loop === true) {
-    return { srcStart }
-  }
-  const frames = mediaNaturalFrames(asset.durationSec, fps, mediaRate(layer))
-  return { srcStart, srcEnd: srcStart + frames - 1 }
-}
-
 /**
  * 레이어 목록을 클립 행으로 옮긴다.
  *
@@ -274,7 +275,7 @@ export function buildClipRows(
     for (const track of layer.tracks) {
       // 키가 하나뿐인 트랙은 시간에 따라 변하지 않는다. 점을 찍으면 거짓말이 된다.
       if (track.keys.length <= 1) continue
-      for (const key of track.keys) frames.add(key.f)
+      for (const key of track.keys) frames.add(key.f + keyOffsetOf(layer))
     }
     return {
       layerId: layer.id,
@@ -401,6 +402,7 @@ export function buildTimelineModel(
     fps: timeline.fps,
     durationFrames: timeline.durationFrames,
     rows,
+    keyOffset: keyOffsetOf(layer),
   }
 }
 
@@ -631,7 +633,7 @@ export function hitTestKey(
     for (let i = 0; i < row.keys.length; i++) {
       const key = row.keys[i]
       if (!key) continue
-      const dx = x - frameToX(key.f, geo.axis)
+      const dx = x - frameToX(key.f + model.keyOffset, geo.axis)
       const d = dx * dx + dy * dy
       if (d <= bestDist) {
         bestDist = d
@@ -1020,6 +1022,8 @@ function drawClipRow(
 }
 
 export function drawTimeline(ctx: CanvasRenderingContext2D, o: TimelineDrawOptions): void {
+  // 키는 레이어 프레임이다. 그릴 때만 문서 프레임으로 옮긴다 (TimelineModel.keyOffset).
+  const keyOff = o.model?.keyOffset ?? 0
   const { theme, width, height, geo, model } = o
   const { axis, rulerH, rowH } = geo
   const duration = Math.max(1, o.durationFrames)
@@ -1152,8 +1156,8 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, o: TimelineDrawOptio
       const a = row.keys[i]
       const b = row.keys[i + 1]
       if (!a || !b) continue
-      const x0 = frameToX(a.f, axis)
-      const x1 = frameToX(b.f, axis)
+      const x0 = frameToX(a.f + keyOff, axis)
+      const x1 = frameToX(b.f + keyOff, axis)
       if (x1 < 0 || x0 > width) continue
       ctx.strokeStyle = theme.accent
       ctx.globalAlpha = 0.55
@@ -1168,7 +1172,7 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, o: TimelineDrawOptio
     for (let i = 0; i < row.keys.length; i++) {
       const key = row.keys[i]
       if (!key) continue
-      const x = frameToX(key.f, axis)
+      const x = frameToX(key.f + keyOff, axis)
       if (x < -12 || x > width + 12) continue
       const id = selectionId(row.prop, key.f)
       const isSelected = o.selected.has(id)

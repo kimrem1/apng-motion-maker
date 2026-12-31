@@ -463,10 +463,12 @@ void main() {
     return;
   }
 
-  bool selfFirst = (u_order == 0) ? (ks <= ko) : (ks >= ko);
-  // low 는 짝의 앞자리다. 앞자리에는 '먼저 와야 할' 값이 남는다.
-  bool keepSelf = low ? selfFirst : !selfFirst;
-  fragColor = keepSelf ? self : other;
+  // 판정은 짝 단위로 한 번만 한다. 두 픽셀이 각자 판정하면 키가 같을 때 둘 다
+  // 앞 픽셀을 골라, 뒤 픽셀이 사라지고 앞 픽셀이 두 번 찍힌다 (단색 띠가 번진다).
+  float kFront = low ? ks : ko;
+  float kBack = low ? ko : ks;
+  bool inOrder = (u_order == 0) ? (kFront <= kBack) : (kFront >= kBack);
+  fragColor = inOrder ? self : other;
 }
 `)
 

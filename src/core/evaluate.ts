@@ -184,6 +184,19 @@ export function effectiveRepeat(layer: Layer, durationFrames: number): number {
 }
 
 /**
+ * 문서 프레임에서 이 레이어의 키를 읽고 쓸 정수 프레임.
+ *
+ * 인스펙터의 숫자 칸과 키 버튼이 쓴다. 화면은 트랙 프레임으로 그리는데 칸이 문서
+ * 프레임으로 읽으면, 자기 시계를 가진 레이어(영상 편집의 클립)나 배수 / 왕복이 걸린
+ * 레이어에서 칸의 숫자가 화면과 다르고, 값을 넣어도 지금 보이는 자리가 안 바뀐다.
+ * 캔버스 드래그는 처음부터 이 변환을 거친다 (state/document.ts setLayerTranslate).
+ */
+export function layerKeyFrame(layer: Layer, docFrame: number, docDurationFrames: number): number {
+  const local = layerLocalFrames(layer, docFrame, docDurationFrames).localFrame
+  return Number.isFinite(local) ? Math.max(0, Math.round(local)) : 0
+}
+
+/**
  * 문서 프레임을 이 레이어의 트랙 프레임으로 옮긴다 (배수와 왕복 / 한 번만).
  *
  * 따로 꺼낸 이유: 캔버스 드래그도 같은 식으로 읽고 써야 한다. 화면은 트랙 프레임으로

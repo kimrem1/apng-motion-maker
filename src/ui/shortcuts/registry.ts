@@ -21,6 +21,7 @@
  *   - Ctrl+C / Ctrl+X: 브라우저 기본 동작에 양보한다.
  */
 
+import { layerKeyFrame } from '@/core/evaluate.ts'
 import type { LoopMode } from '@/core/types.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import { useLayerUiStore } from '@/state/layerUi.ts'
@@ -338,9 +339,22 @@ function currentLayerId(): string | null {
  * 닫힌 그래프의 대상을 맨 앞에 두면, 그래프를 한 번 열었던 속성이 그 뒤로도 G 와
  * Alt+K 를 가로챈다. 회전 키를 골라 Alt+K 를 눌렀는데 키가 가로 위치에 찍힌다.
  */
+/**
+ * 그래프가 지금 화면에 보이는가.
+ *
+ * 그래프는 대상 레이어가 선택돼 있을 때만 보인다 (Timeline.tsx graphUsable). 다른
+ * 레이어를 고르면 가려지지만 graphOpen 은 켜진 채 남는다. 그 상태를 "열려 있다" 로
+ * 보면 Alt+K 가 가려진 레이어에 키를 찍고, G 는 한 번 헛돌고 두 번째에야 열린다.
+ */
+function graphShowing(): boolean {
+  const timeline = timelineStore()
+  if (!timeline.graphOpen || !timeline.graphTarget) return false
+  return timeline.graphTarget.layerId === uiStore().selectedLayerId
+}
+
 function keyframeTarget(): GraphTarget | null {
   const timeline = timelineStore()
-  if (timeline.graphOpen && timeline.graphTarget) return timeline.graphTarget
+  if (graphShowing()) return timeline.graphTarget
   const first = timeline.selectedKeys[0]
   if (first) return { layerId: first.layerId, prop: first.prop }
   return timeline.graphTarget
@@ -654,10 +668,14 @@ const TIMELINE_COMMANDS: Command[] = [
     category: '타임라인',
     keys: ['g'],
     keywords: ['graph', 'curve', '곡선'],
-    when: () => timelineStore().graphOpen || keyframeTarget() != null,
-    reason: () =>
-      timelineStore().graphOpen || keyframeTarget() != null ? undefined : NO_TRACK,
-    run: () => timelineStore().toggleGraph(keyframeTarget()),
+    when: () => graphShowing() || keyframeTarget() != null,
+    reason: () => (graphShowing() || keyframeTarget() != null ? undefined : NO_TRACK),
+    run: () => {
+      const timeline = timelineStore()
+      // 가려진 채 켜져 있던 것은 먼저 끈다. 그래야 이번 한 번에 지금 대상으로 열린다.
+      if (timeline.graphOpen && !graphShowing()) timeline.closeGraph()
+      timeline.toggleGraph(keyframeTarget())
+    },
   },
   {
     id: 'timeline.graphTab',
@@ -683,7 +701,11 @@ const TIMELINE_COMMANDS: Command[] = [
     run: () => {
       const target = keyframeTarget()
       if (!target) return
-      docStore().addKeyframe(target.layerId, target.prop, editFrame())
+      const doc = docStore().doc
+      const layer = doc.layers.find((l) => l.id === target.layerId)
+      // 키는 레이어 프레임에 쓴다 (core/evaluate.ts layerKeyFrame).
+      const at = layer ? layerKeyFrame(layer, editFrame(), doc.timeline.durationFrames) : editFrame()
+      docStore().addKeyframe(target.layerId, target.prop, at)
     },
   },
   {

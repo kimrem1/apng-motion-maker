@@ -94,7 +94,10 @@ function scanlineOffset(c: EffectUniformContext): number {
   const h = Math.max(1, Math.round(pv(c, 'height', 3)))
   const dur = Math.max(1, c.durationFrames)
   const roll = Math.round((Math.round(pv(c, 'rollCycles', 0)) * h * c.effFrame) / dur)
-  const interlace = pv(c, 'interlace', 0) >= 0.5 && c.effFrame % 2 !== 0 ? Math.round(h / 2) : 0
+  // 홀드 걸음 수의 홀짝이다. effFrame 은 홀드의 배수라서 홀드가 짝수면 언제나 짝수고,
+  // 그대로 보면 인터레이스가 한 번도 어긋나지 않는다.
+  const stepIndex = Math.floor(c.effFrame / Math.max(1, c.holdFrames))
+  const interlace = pv(c, 'interlace', 0) >= 0.5 && stepIndex % 2 !== 0 ? Math.round(h / 2) : 0
   return roll + interlace
 }
 

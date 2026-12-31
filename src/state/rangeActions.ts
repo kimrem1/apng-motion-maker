@@ -17,6 +17,7 @@
  */
 
 import { splitRange } from '@/core/cuts.ts'
+import { mediaBounds } from '@/core/media.ts'
 import { useDocumentStore } from './document.ts'
 
 /** 새 구간의 기본 길이. 전체의 1/4 이되 두 프레임 아래로는 내려가지 않는다. */
@@ -45,7 +46,11 @@ export function setRangeStart(layerIds: readonly string[], frame: number): numbe
       const layer = store.doc.layers.find((l) => l.id === id)
       if (!layer) return null
       const end = typeof layer.outFrame === 'number' ? Math.min(layer.outFrame, last) : last
-      return { layerId: id, inFrame: at, outFrame: Math.max(at, end) }
+      // 영상과 소리는 원본의 첫 프레임보다 앞으로 늘릴 수 없다. 거기에는 그림이 없다
+      // (가장자리를 끌 때와 같은 제한이다).
+      const bounds = mediaBounds(layer, store.doc.assets, store.doc.timeline.fps)
+      const start = bounds ? Math.max(at, Math.min(bounds.srcStart, last)) : at
+      return { layerId: id, inFrame: start, outFrame: Math.max(start, end) }
     })
     .filter((e): e is { layerId: string; inFrame: number; outFrame: number } => e !== null)
   store.setLayerRanges(entries, '구간 시작 변경')
@@ -75,7 +80,10 @@ export function setRangeEnd(layerIds: readonly string[], frame: number): number 
       const layer = store.doc.layers.find((l) => l.id === id)
       if (!layer) return null
       const start = typeof layer.inFrame === 'number' ? clamp(layer.inFrame, 0, last) : 0
-      return { layerId: id, inFrame: Math.min(start, end), outFrame: end }
+      // 원본의 마지막 프레임 뒤로도 늘릴 수 없다.
+      const bounds = mediaBounds(layer, store.doc.assets, store.doc.timeline.fps)
+      const stop = bounds?.srcEnd !== undefined ? Math.min(end, Math.max(0, bounds.srcEnd)) : end
+      return { layerId: id, inFrame: Math.min(start, stop), outFrame: stop }
     })
     .filter((e): e is { layerId: string; inFrame: number; outFrame: number } => e !== null)
   store.setLayerRanges(entries, '구간 끝 변경')

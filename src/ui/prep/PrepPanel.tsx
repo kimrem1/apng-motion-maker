@@ -535,6 +535,12 @@ function PrepEditor({ asset }: { asset: AssetRef }) {
       if (key === 'w') next.h = next.w / ratio
       else if (key === 'h') next.w = next.h * ratio
     }
+    if (ratio !== null) {
+      // 비율을 지킨 채 그림 안에 들어가는 크기로 줄인다. 두 변을 따로 가두면 비율이 깨진다.
+      const k = Math.min(1, natural.w / next.w, natural.h / next.h)
+      next.w *= k
+      next.h *= k
+    }
     // 경계 밖으로 나가면 잘라 낸다. w/h 를 먼저 가둔 뒤 x/y 를 민다.
     next.w = clamp(next.w, CROP_MIN_SIZE, natural.w)
     next.h = clamp(next.h, CROP_MIN_SIZE, natural.h)

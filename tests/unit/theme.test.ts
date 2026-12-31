@@ -101,6 +101,7 @@ function model(): TimelineModel {
     layerName: '레이어',
     fps: 30,
     durationFrames: 60,
+    keyOffset: 0,
     rows: [
       {
         prop: 'translateX',

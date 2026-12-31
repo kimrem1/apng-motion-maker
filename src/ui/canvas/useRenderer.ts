@@ -398,6 +398,23 @@ export function useRenderer(): UseRendererResult {
       dirtyRef.current = false
       renderAt(frame)
 
+      /*
+       * 영상이나 소리가 든 문서의 "한 번만" 은 끝에서 멈춘다. 프레임은 마지막에 묶여
+       * 더 그리지 않는데 재생 상태는 그대로라, 영상과 소리가 원본이 끝날 때까지
+       * 혼자 흘러갔다. 내보낸 파일은 거기서 끝난다.
+       */
+      if (
+        cur.timeline.loop.mode === 'once' &&
+        frame >= cur.timeline.durationFrames - 1 &&
+        hasMediaLayers(cur)
+      ) {
+        const ui = useUiStore.getState()
+        publishedFrameRef.current = frame
+        ui.setPlayheadFrame(frame)
+        ui.setPlaying(false)
+        return
+      }
+
       if (now - publishedAtRef.current >= PUBLISH_INTERVAL_MS) {
         publishedAtRef.current = now
         publishedFrameRef.current = frame

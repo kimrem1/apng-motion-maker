@@ -10,6 +10,7 @@
  * 「등장 시간」 두 칸뿐이고, 나머지는 charAnim 을 고친다.
  */
 
+import { layerKeyFrame } from '@/core/evaluate.ts'
 import {
   CHAR_ANIM_LIMITS,
   CHAR_EASE_LABELS,
@@ -66,7 +67,9 @@ export function CharAnimSection({ layer }: { layer: Layer }) {
   const setValueAtFrame = useDocumentStore((s) => s.setValueAtFrame)
   const fps = useDocumentStore((s) => s.doc.timeline.fps)
   const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
-  const frame = useUiStore((s) => s.playheadFrame)
+  const docFrame = useUiStore((s) => s.playheadFrame)
+  // 키는 레이어의 트랙 프레임에 있다 (core/evaluate.ts layerKeyFrame).
+  const frame = layerKeyFrame(layer, docFrame, durationFrames)
 
   const forText = layer.text !== undefined
   const anim = layer.charAnim
@@ -102,7 +105,7 @@ export function CharAnimSection({ layer }: { layer: Layer }) {
    * 있던 장치가 여기만 빠져 있었다 (useEditFrame.ts).
    */
   function writeProgress(value: number): void {
-    const at = beginEdit()
+    const at = layerKeyFrame(layer, beginEdit(), durationFrames)
     if (isAnimated(layer, 'charIn')) setValueAtFrame(layer.id, 'charIn', at, value)
     else setStaticValue(layer.id, 'charIn', value)
   }
@@ -256,7 +259,7 @@ export function CharAnimSection({ layer }: { layer: Layer }) {
             </div>
 
             <div className="mm-anim-row">
-              <AnimateToggle layerId={layer.id} prop="charIn" frame={frame} label="등장" />
+              <AnimateToggle layerId={layer.id} prop="charIn" frame={docFrame} label="등장" />
               <NumberField
                 label="진행률"
                 value={progressPercent}

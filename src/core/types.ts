@@ -1207,6 +1207,14 @@ export interface PresetRef extends PresetOwnershipRecord {
    */
   baseSec?: number
   /**
+   * 등장이 끝난 뒤 머무는 시간. 전체 길이에서 차지하는 비율(%)이다. 없으면 기본값이다.
+   *
+   * 세기 / 속도처럼 프리셋을 갈아타도 따라가는 공통 노브다. 문서에 적는 이유는
+   * 다시 열었을 때다. 화면 쪽 기억에만 두면 이어 연 뒤 세기를 스치는 순간 기본값으로
+   * 돌아가고 길이가 바뀐다.
+   */
+  rest?: number
+  /**
    * 속도 1 일 때의 fps. 속도가 낮아지며 내려간 fps 를 다시 올릴 때의 천장이다.
    *
    * 속도 유도 fps 는 절대 올리지 않는다는 규칙이 있다. 사용자가 "느리게" 를 요구했는데
@@ -1218,6 +1226,15 @@ export interface PresetRef extends PresetOwnershipRecord {
    * 이 값으로 복귀한다.
    */
   baseFps?: number
+  /**
+   * baseSec 이 "등장 뒤에 머무는 시간" 까지 담은 길이인가.
+   *
+   * 등장 프리셋은 한때 움직임만으로 끝났다. 그때 저장한 문서의 baseSec 은 움직임
+   * 길이다. 지금은 같은 길이 안에 머무는 구간이 들어가므로, 옛 기준선을 그대로 쓰면
+   * 세기 슬라이더를 스치는 순간 등장이 두 배로 빨라진다. 이 표식이 없는 문서는
+   * 재적용할 때 기준선을 머무는 몫만큼 늘려 읽는다 (motions/apply.ts).
+   */
+  restBase?: boolean
 }
 
 /**

@@ -8,11 +8,16 @@
  * 등장 프리셋은 loopSafe 'once' 다 (이음새가 닫히지 않는다). 그래도 기본 제안은
  * 반복이다 (shared.ts 의 loopFor 참조). 반복하면 매 사이클 등장이 되풀이되는데,
  * 스티커에서는 그것이 기대 동작이고 '한 번만' 은 반복 라디오에서 고를 수 있다.
+ *
+ * 그래서 등장은 다 들어온 뒤 잠깐 머문다 (shared.ts 의 REST_PARAM). defaultDurationMs 는
+ * 손으로 만진 움직임 길이를 withRest 로 감싼 값이고, 마지막 키는 arriveFrame 에 온다.
  */
 
 import type { MotionPreset, PresetEmission } from '@/motions/types.ts'
 import {
   DIRECTION_OPTIONS,
+  REST_PARAM,
+  arriveFrame,
   bool,
   buildKeys,
   clamp,
@@ -20,7 +25,6 @@ import {
   effectSeed,
   emitDuration,
   gainOf,
-  lastFrame,
   loopFor,
   makeEffect,
   num,
@@ -28,6 +32,7 @@ import {
   resolveSpan,
   str,
   track,
+  withRest,
 } from './shared.ts'
 
 /**
@@ -48,14 +53,15 @@ const zoomPop: MotionPreset = {
   overscan: 'required',
   easy: true,
   size: 'light',
-  defaultDurationMs: 640,
+  defaultDurationMs: withRest(640),
   params: [
     { key: 'from', label: '시작 크기', type: 'number', min: 0.5, max: 0.98, step: 0.01, default: 0.86 },
     { key: 'fade', label: '흐리게 시작', type: 'boolean', default: true },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 640)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(640))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
     const from = clamp(1 - (1 - num(ctx.params, 'from', 0.86)) * gain, 0.5, 0.98)
 
@@ -82,13 +88,14 @@ const fadeIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 600,
+  defaultDurationMs: withRest(600),
   params: [
     { key: 'delay', label: '시작 지연', type: 'number', min: 0, max: 50, step: 1, unit: '%', default: 0 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 600)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(600))
+    const end = arriveFrame(span, ctx)
     const delay = clamp(Math.round((num(ctx.params, 'delay', 0) / 100) * end), 0, Math.max(0, end - 1))
 
     const points = delay > 0
@@ -114,14 +121,15 @@ const slideInFade: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'light',
-  defaultDurationMs: 800,
+  defaultDurationMs: withRest(800),
   params: [
     { key: 'direction', label: '들어오는 방향', type: 'select', options: DIRECTION_OPTIONS, default: 'left' },
     { key: 'distance', label: '이동 거리', type: 'number', min: 2, max: 40, step: 1, unit: '%', default: 10 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(800))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
     const dir = directionVector(str(ctx.params, 'direction', 'left'))
     const distance = clamp(num(ctx.params, 'distance', 10) * gain, 1, 60) * dir.sign
@@ -152,13 +160,14 @@ const zoomUpIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'amount', label: '커지는 정도', type: 'number', min: 5, max: 60, step: 1, unit: '%', default: 25 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const amount = clamp(num(ctx.params, 'amount', 25) * gainOf(ctx.strength), 2, 80) / 100
 
     const tracks = [
@@ -179,13 +188,14 @@ const zoomDownIn: MotionPreset = {
   overscan: 'auto',
   easy: false,
   size: 'normal',
-  defaultDurationMs: 900,
+  defaultDurationMs: withRest(900),
   params: [
     { key: 'amount', label: '시작 크기 차이', type: 'number', min: 5, max: 60, step: 1, unit: '%', default: 25 },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(900))
+    const end = arriveFrame(span, ctx)
     const amount = clamp(num(ctx.params, 'amount', 25) * gainOf(ctx.strength), 2, 80) / 100
 
     const tracks = [
@@ -226,7 +236,7 @@ const shineIn: MotionPreset = {
   overscan: 'required',
   easy: true,
   size: 'light',
-  defaultDurationMs: 1100,
+  defaultDurationMs: withRest(1100),
   params: [
     { key: 'angle', label: '기울기', type: 'number', min: 0, max: 360, step: 5, unit: '도', default: 20 },
     { key: 'width', label: '띠 폭', type: 'number', min: 5, max: 100, step: 5, unit: '%', default: 28 },
@@ -241,10 +251,11 @@ const shineIn: MotionPreset = {
       ],
       default: 'white',
     },
+    REST_PARAM,
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 1100)
-    const end = lastFrame(span, 'once')
+    const span = resolveSpan(ctx, withRest(1100))
+    const end = arriveFrame(span, ctx)
     const gain = gainOf(ctx.strength)
 
     // 등장은 얌전하게 둔다. 눈이 가야 할 곳은 지나가는 빛이다.

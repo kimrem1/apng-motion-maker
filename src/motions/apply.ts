@@ -32,12 +32,14 @@ import {
 } from '@/core/types.ts'
 import { cycleOffsets, tileTrack } from '@/core/timeTile.ts'
 import { hasOwnClock, layerClock } from '@/core/clock.ts'
+import { hasMediaLayers } from '@/core/media.ts'
 import { solveLayerContain } from '@/core/overscan.ts'
 import { normalizeRevealSpec } from '@/core/reveal.ts'
 import { normalizeCharAnimSpec } from '@/core/charAnim.ts'
 import { layerIntrinsicSize } from '@/core/shape.ts'
 import type { EmitContext, MotionPreset, PresetEmission, PresetNotice } from './types.ts'
 import { MOTION_PRESET_BY_ID, applyPreset, resolveParams } from './registry.ts'
+import { REST_DEFAULT, REST_PARAM, restFraction } from './presets/shared.ts'
 import {
   mergePresetAnchor,
   mergePresetCharAnim,
@@ -421,7 +423,15 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
   const strength = Number.isFinite(args.strength) ? clamp(args.strength, 0, 1) : 0.5
   const speed = Number.isFinite(args.speed) ? clamp(args.speed, SPEED_MIN, SPEED_MAX) : 1
 
-  const params = resolveParams(preset, args.params)
+  /*
+   * 머무는 시간은 문서가 기억한다 (PresetRef.rest). 호출부가 따로 넘기지 않으면 그 값을
+   * 쓴다. 세기와 속도처럼 프리셋을 갈아타도 따라가는 노브다.
+   */
+  const storedRest = args.doc.presetRef?.rest
+  const params = resolveParams(preset, {
+    ...(typeof storedRest === 'number' && Number.isFinite(storedRest) ? { [REST_PARAM.key]: storedRest } : {}),
+    ...args.params,
+  })
 
   /*
    * 길이를 못박은 문서(timeline.durationPinned)는 완전히 다른 길을 탄다.
@@ -439,10 +449,15 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
    * 컷이 여러 개인 문서도 같다. 길이는 컷 길이의 합이고 길이 입력칸도 잠겨 있다.
    * 프리셋이 길이를 덮으면 뒤쪽 컷에 닿을 수 없게 되고 되돌릴 손잡이도 없다.
    */
+  /*
+   * 영상이나 소리가 든 문서도 같다. 길이는 영상이 정한다. 프리셋 길이로 덮으면
+   * 4초짜리 영상이 열 프레임으로 잘리고, fps 까지 구간 재계산 없이 바뀐다.
+   */
   if (
     args.doc.timeline.durationPinned === true ||
     hasOwnClock(layer) ||
-    (args.doc.cuts?.length ?? 0) > 1
+    (args.doc.cuts?.length ?? 0) > 1 ||
+    hasMediaLayers(args.doc)
   ) {
     return applyPresetPinned(args, preset, layer, strength, speed, params)
   }
@@ -461,12 +476,41 @@ export function applyPresetToLayer(args: PresetApplyArgs): PresetApplyResult {
   const stored = args.doc.presetRef?.baseSec
   const samePreset = args.doc.presetRef?.id === args.presetId
   const hasStored = samePreset && typeof stored === 'number' && Number.isFinite(stored) && stored > 0
-  const baseSec = hasStored ? baselineSec(args.doc) : presetDurationMs(preset) / 1000
+  /*
+   * 머무는 시간이 생기기 전에 저장한 문서의 기준선은 움직임 길이다. 그대로 쓰면
+   * 같은 길이의 절반이 머무는 구간이 되어 등장이 두 배로 빨라진다. 머무는 몫만큼
+   * 늘려 읽으면 움직임은 그대로이고 뒤에 머무는 구간만 붙는다 (PresetRef.restBase).
+   */
+  const legacyRest =
+    hasStored &&
+    args.doc.presetRef?.restBase !== true &&
+    preset.params.some((p) => p.key === REST_PARAM.key)
+  const baseSec = hasStored
+    ? clamp(baselineSec(args.doc) / (legacyRest ? 1 - REST_DEFAULT / 100 : 1), MIN_BASE_SEC, MAX_BASE_SEC)
+    : /*
+       * 처음 거는 프리셋이다. 권장 길이는 기본 머무는 시간으로 적혀 있다. 노브가 다른
+       * 값이면 움직임 길이는 그대로 두고 머무는 몫만 바꾼 길이로 시작한다.
+       */
+      clamp(
+        (presetDurationMs(preset) / 1000) *
+          (preset.params.some((p) => p.key === REST_PARAM.key)
+            ? (1 - REST_DEFAULT / 100) / (1 - restFraction(params))
+            : 1),
+        MIN_BASE_SEC,
+        MAX_BASE_SEC,
+      )
   const targetSec = baseSec / speed
   // 천장은 지금 fps 가 아니라 사용자가 고른 fps 다. 지금 fps 를 천장으로 쓰면
   // 한 번 내려간 값이 영영 안 올라와 속도를 되돌려도 길이가 안 돌아온다.
   const baseFps = baselineFps(args.doc)
-  const fps = fpsForDuration(targetSec, baseFps)
+  /*
+   * 등장은 fps 를 움직임 길이만 보고 고른다. 머무는 구간은 똑같은 프레임의 반복이라
+   * 프레임 예산을 다툴 이유가 없다. 전체 길이로 고르면 느린 속도에서 머무는 프레임
+   * 때문에 fps 가 반으로 내려가 정작 움직임이 뚝뚝 끊긴다. 머무는 구간은 남는 예산
+   * 안에서만 준다 (presets/shared.ts arriveFrame).
+   */
+  const rests = preset.params.some((p) => p.key === REST_PARAM.key)
+  const fps = fpsForDuration(rests ? targetSec * (1 - restFraction(params)) : targetSec, baseFps)
 
   const emission = applyPreset(
     preset,
@@ -559,7 +603,18 @@ function applyPresetPinned(
   const total = clamp(layerClock(layer, docTotal).frames, 2, FRAMES_MAX)
   const fps = doc.timeline.fps > 0 ? doc.timeline.fps : 25
   const totalSec = total / fps
-  const naturalSec = Math.max(0.04, presetDurationMs(preset) / 1000)
+  /*
+   * 등장은 권장 길이의 일부가 "다 들어온 뒤 머무는 시간" 이다 (presets/shared.ts REST_PARAM).
+   * 못박은 문서에서는 그 몫을 뺀다. 여기서는 모션이 끝난 뒤 남는 길이가 곧 머무는
+   * 시간이기 때문이다. 빼지 않으면 16 프레임으로 못박은 문서에서 등장이 7 프레임
+   * 만에 끝나고 나머지를 서 있는다. 길이를 직접 정한 사람이 원한 것은 그 반대다.
+   */
+  const rests = preset.params.some((p) => p.key === REST_PARAM.key)
+  if (rests) params = { ...params, [REST_PARAM.key]: 0 }
+  const naturalSec = Math.max(
+    0.04,
+    (presetDurationMs(preset) / 1000) * (rests ? 1 - REST_DEFAULT / 100 : 1),
+  )
   const seamless = preset.loopSafe === 'seamless'
 
   let span: number
@@ -969,7 +1024,7 @@ export function withPresetApplied(
     },
     // 기준선도 함께 얹어야 미리보기에서 속도를 두 번 바꿔도 길이가 흘러가지 않는다.
     presetRef: doc.presetRef
-      ? { ...doc.presetRef, baseSec: result.baseSec, baseFps: result.baseFps }
+      ? { ...doc.presetRef, baseSec: result.baseSec, baseFps: result.baseFps, restBase: true }
       : doc.presetRef,
   }
 }

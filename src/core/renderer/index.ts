@@ -139,14 +139,11 @@ function effectNodeId(layer: ResolvedLayer): string {
   return layer.instance ? `${layer.layerId}#${layer.instance}` : layer.layerId
 }
 
-function channelBlurInstance(
-  layer: ResolvedLayer,
-  targetW: number,
-  docW: number,
-): EffectInstance | null {
+function channelBlurInstance(layer: ResolvedLayer): EffectInstance | null {
   const radius = layer.transform.blur
   if (radius <= 0) return null
-  const scale = docW > 0 ? targetW / docW : 1
+  // 문서 단위 그대로 넘긴다. 그리는 크기에 맞추는 일은 체인이 한다 (pxScale).
+  const scale = 1
   return {
     id: `${effectNodeId(layer)}:channelBlur`,
     type: 'fx.blur',
@@ -413,6 +410,7 @@ export class Renderer {
               },
               projectSeed: PROJECT_SEED,
               nodeId: effectNodeId(layer),
+              pxScale: doc.canvas.w > 0 ? w / doc.canvas.w : 1,
             },
           )
 
@@ -426,7 +424,7 @@ export class Renderer {
          * 붙이면 C 단계가 카탈로그 순서로 돌아 스캔라인/그레인이 흐림 뒤에 다시
          * 또렷하게 찍힌다 (channelBlurInstance 주석).
          */
-        const blurFx = channelBlurInstance(layer, w, doc.canvas.w)
+        const blurFx = channelBlurInstance(layer)
         if (blurFx) {
           const output = current === layerBuf ? fxBuf : layerBuf
           if (runChain(current, output, [blurFx])) current = output

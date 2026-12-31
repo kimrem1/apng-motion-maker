@@ -40,6 +40,7 @@ import {
 } from 'react'
 
 import { FRAMES_MAX, type TrackProp } from '@/core/types.ts'
+import { layerKeyFrame } from '@/core/evaluate.ts'
 import { isMediaLayer } from '@/core/media.ts'
 import { getWaveform, waveformStore } from '@/media/waveform.ts'
 import { nextDragSession, useDocumentStore } from '@/state/document.ts'
@@ -1122,7 +1123,8 @@ export function Timeline(): ReactNode {
       return
     }
 
-    let delta = snapKeyDelta(drag.items[0]?.orig ?? 0, raw, noSnap)
+    // 격자는 문서 프레임에 있다. 키의 프레임에 시계의 시작점을 더해 맞춘다.
+    let delta = snapKeyDelta((drag.items[0]?.orig ?? 0) + (model?.keyOffset ?? 0), raw, noSnap)
 
     // 재생 헤드에 달라붙는다. 키를 헤드에 정확히 맞추는 조작이 잦다.
     if (!noSnap && snap && drag.items.length === 1) {
@@ -1197,7 +1199,11 @@ export function Timeline(): ReactNode {
     if (rowIndex < 0) return
     const row = model.rows[rowIndex]
     if (!row) return
-    const frame = clamp(Math.round(xToFrame(x, geo.axis)), 0, duration - 1)
+    // 누른 자리는 문서 프레임이다. 키는 레이어 프레임에 쓴다.
+    const frame = Math.max(
+      0,
+      clamp(Math.round(xToFrame(x, geo.axis)), 0, duration - 1) - model.keyOffset,
+    )
     if (row.keys.some((k) => k.f === frame)) return
     addKeyframe(layer.id, row.prop, frame)
   }
@@ -1226,7 +1232,8 @@ export function Timeline(): ReactNode {
 
   function addAtPlayhead(): void {
     if (!layer) return
-    const frame = clamp(editFrame(), 0, duration - 1)
+    // 키는 레이어 프레임에 쓴다. 자기 시계나 배수가 걸린 레이어는 문서 프레임과 다르다.
+    const frame = layerKeyFrame(layer, clamp(editFrame(), 0, duration - 1), duration)
     // 속성 여러 개에 한꺼번에 찍어도 실행취소는 한 칸이다.
     const key = `addkeys:${layer.id}:${frame}`
     for (const prop of targetProps) addKeyframe(layer.id, prop, frame, key)
@@ -1360,8 +1367,10 @@ export function Timeline(): ReactNode {
         {/* 비어 있어도 머리 칸은 둔다. [이미지] [도형] 추가 버튼이 거기 있다. */}
         <div className="tl__main">
           <div className="tl__head" style={headStyle}>
-            <LayerPanel />
+            {/* 순서는 레이어가 있을 때와 같아야 한다. 다르면 첫 레이어가 생기는 순간
+                목록이 새로 마운트돼 가져오기 진행 표시와 오류 안내가 사라진다. */}
             <HeadResizer handleProps={headResize.handleProps} />
+            <LayerPanel />
           </div>
           <p className="tl__empty">이미지, 영상, 도형을 넣으면 레이어가 여기에 줄로 나타납니다.</p>
         </div>
@@ -1600,7 +1609,8 @@ export function Timeline(): ReactNode {
             }}
             onGoToFrame={(frame) => {
               setPlaying(false)
-              setPlayheadFrame(frame)
+              // 넘어오는 것은 키의 프레임이다. 재생 헤드는 문서 프레임에 있다.
+              setPlayheadFrame(clamp(frame + (model?.keyOffset ?? 0), 0, duration - 1))
             }}
             onOpenGraph={(prop) => {
               if (layer) openGraph({ layerId: layer.id, prop })

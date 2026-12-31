@@ -54,7 +54,13 @@ export function RecoveryBanner() {
       }
       // 찾아 둔 바로 그 스냅샷으로 연다. "마지막 스냅샷" 으로 열면 그 사이 쌓인
       // 빈 스냅샷을 집을 수 있다.
-      const ok = await restoreRecovery(found.id)
+      // 디코딩이 끝나기 직전에 한 번 더 본다. 그림이 많으면 여는 데 몇 초가 걸리고,
+      // 그 사이 넣은 것을 말없이 덮으면 실행취소로도 돌아오지 않는다.
+      const ok = await restoreRecovery(
+        found.id,
+        () => useDocumentStore.getState().doc.layers.length === 0,
+      )
+      if (ok === 'skipped') return
       if (alive) setPhase({ kind: ok ? 'restored' : 'failed', info: found })
     })()
     return () => {
@@ -92,8 +98,7 @@ export function RecoveryBanner() {
    * 잘못 눌렀을 때 Ctrl+Z 한 번으로 돌아올 수 있어야 한다.
    */
   const onStartFresh = (): void => {
-    const store = useDocumentStore.getState()
-    store.removeLayers(store.doc.layers.map((l) => l.id))
+    useDocumentStore.getState().startFresh()
     useLayerUiStore.getState().setSelectedLayerIds([])
     close()
   }

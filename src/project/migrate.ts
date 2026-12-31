@@ -1067,6 +1067,12 @@ function normalizePresetRef(raw: unknown): MotionProject['presetRef'] | undefine
   if (typeof raw.baseFps === 'number' && Number.isFinite(raw.baseFps) && raw.baseFps > 0) {
     ref.baseFps = pickFps(raw.baseFps)
   }
+  // 없으면 머무는 시간이 생기기 전의 문서다. 그 사실을 지우지 않고 그대로 둔다.
+  if (raw.restBase === true) ref.restBase = true
+  else delete ref.restBase
+  // 머무는 시간 노브. 범위 밖이나 숫자가 아닌 것은 기본값으로 본다.
+  if (typeof raw.rest === 'number' && Number.isFinite(raw.rest)) ref.rest = clamp(Math.round(raw.rest), 0, 80)
+  else delete ref.rest
 
   /*
    * 가리기 / 원근의 소유권. 없으면 "이 프리셋이 심지 않았다" 는 뜻이고, 그것이

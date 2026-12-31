@@ -163,10 +163,12 @@ export function CutPanel() {
                 <button
                   type="button"
                   className="mm-btn"
-                  onClick={() =>
+                  onClick={() => {
+                    // 재생 중에는 렌더 루프가 재생 헤드를 덮어쓴다. 먼저 멈춰야 옮겨진다.
+                    useUiStore.getState().setPlaying(false)
                     // 재생 범위 밖으로 헤드를 보내지 않는다 (옛 문서 방어).
                     setPlayheadFrame(Math.min(range.start, doc.timeline.durationFrames - 1))
-                  }
+                  }}
                 >
                   {range.start} ~ {range.end} 로 이동
                 </button>

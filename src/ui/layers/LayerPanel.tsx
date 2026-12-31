@@ -876,7 +876,12 @@ export function LayerPanel() {
                   aria-label={`${isFolder ? `폴더 ${layer.name}, ${row.childCount}장` : layer.name}${isClipped ? ', 아래 모양으로 잘림' : ''}${layer.matteOnly === true ? ', 틀로만 쓰임' : ''}${layer.visible ? '' : ', 숨김'}${layer.locked ? ', 잠김' : ''}`}
                   tabIndex={isActive ? 0 : -1}
                   onFocus={() => setActiveId(layer.id)}
-                  onKeyDown={(e) => onRowKeyDown(e, layer, di)}
+                  onKeyDown={(e) => {
+                    onRowKeyDown(e, layer, di)
+                    // 목록이 타임라인 안에 있다. 여기서 쓴 키가 타임라인까지 올라가면
+                    // End 가 재생 헤드를 끝으로 보내고 Delete 가 선택한 키까지 지운다.
+                    if (e.defaultPrevented) e.stopPropagation()
+                  }}
                   onClick={(e: ReactMouseEvent<HTMLLIElement>) => {
                     const mode: LayerSelectMode =
                       e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'replace'

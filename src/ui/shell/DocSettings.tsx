@@ -120,7 +120,14 @@ export function DocSettings() {
 
     const onPointerDown = (e: PointerEvent): void => {
       const root = rootRef.current
-      if (root && e.target instanceof Node && !root.contains(e.target)) setOpen(false)
+      if (!root || !(e.target instanceof Node) || root.contains(e.target)) return
+      /*
+       * 닫기 전에 입력 칸의 포커스를 먼저 뗀다. 폭과 길이 칸은 blur 에서 값을 확정하는데,
+       * 판이 먼저 사라지면 브라우저에 따라 blur 가 오지 않아 방금 친 값이 버려진다.
+       */
+      const active = document.activeElement
+      if (active instanceof HTMLElement && root.contains(active)) active.blur()
+      setOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return

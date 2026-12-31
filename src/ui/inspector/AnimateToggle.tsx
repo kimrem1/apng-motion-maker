@@ -15,10 +15,12 @@
 
 import type { ReactNode } from 'react'
 
+import { layerKeyFrame } from '@/core/evaluate.ts'
 import type { Interp, TrackProp } from '@/core/types.ts'
 import { isAnimated, keyframesOf, useDocumentStore } from '@/state/document.ts'
 import { propId, useTimelineUiStore } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
+import { frameForEdit } from '@/ui/canvas/livePlayhead.ts'
 import { INTERP_LABELS, PROP_LABELS, shapeForInterp } from '@/ui/timeline/timelineDraw.ts'
 
 const TOGGLE_CSS = `
@@ -134,6 +136,7 @@ export interface AnimateToggleProps {
 
 export function AnimateToggle({ layerId, prop, frame, label }: AnimateToggleProps): ReactNode {
   const layers = useDocumentStore((s) => s.doc.layers)
+  const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
   const toggleAnimated = useDocumentStore((s) => s.toggleAnimated)
   const addKeyframe = useDocumentStore((s) => s.addKeyframe)
   const removeKeyframe = useDocumentStore((s) => s.removeKeyframe)
@@ -143,10 +146,32 @@ export function AnimateToggle({ layerId, prop, frame, label }: AnimateToggleProp
   const setArmed = useTimelineUiStore((s) => s.setArmed)
 
   const layer = layers.find((l) => l.id === layerId) ?? null
-  const at = frame ?? playhead
   const name = label ?? PROP_LABELS[prop]
 
   if (!layer) return null
+
+  /*
+   * frame 은 문서 프레임이다. 키는 레이어의 트랙 프레임에 있으므로 여기서 옮긴다.
+   * 자기 시계나 배수가 걸린 레이어에서 문서 프레임을 그대로 쓰면 지금 화면과 상관없는
+   * 자리에 키가 생긴다 (core/evaluate.ts layerKeyFrame).
+   */
+  const at = layerKeyFrame(layer, frame ?? playhead, durationFrames)
+
+  /**
+   * 누르는 순간에 쓸 프레임.
+   *
+   * 재생 중에는 스토어의 재생 헤드가 100ms 마다만 갱신돼 화면보다 뒤처져 있다.
+   * 그대로 쓰면 보이던 자리보다 두세 프레임 앞에 키가 생긴다. 캔버스 드래그와
+   * 숫자 칸이 하는 것처럼 재생을 멈추고 실제로 그려지던 프레임을 쓴다.
+   */
+  function frameNow(): number {
+    const ui = useUiStore.getState()
+    if (!ui.playing) return at
+    const live = frameForEdit(true, ui.playheadFrame)
+    ui.setPlaying(false)
+    ui.setPlayheadFrame(live)
+    return layerKeyFrame(layer!, live, durationFrames)
+  }
 
   const animatedInDoc = isAnimated(layer, prop)
   const isArmed = armed.includes(propId(layerId, prop))
@@ -163,16 +188,18 @@ export function AnimateToggle({ layerId, prop, frame, label }: AnimateToggleProp
     if (on) {
       setArmed(layerId, prop, false)
       // 키가 하나뿐이면 문서는 이미 상수와 같다. 굳이 건드려 키 위치를 옮기지 않는다.
-      if (animatedInDoc) toggleAnimated(layerId, prop, at)
+      if (animatedInDoc) toggleAnimated(layerId, prop, frameNow())
       return
     }
     setArmed(layerId, prop, true)
-    toggleAnimated(layerId, prop, at)
+    toggleAnimated(layerId, prop, frameNow())
   }
 
   function toggleKeyHere(): void {
-    if (keyHere) removeKeyframe(layerId, prop, at)
-    else addKeyframe(layerId, prop, at)
+    const target = frameNow()
+    // 재생 중에 눌렀으면 프레임이 달라졌을 수 있다. 그 자리에 키가 있는지 다시 본다.
+    if (keys.some((k) => k.f === target)) removeKeyframe(layerId, prop, target)
+    else addKeyframe(layerId, prop, target)
   }
 
   return (

@@ -28,7 +28,7 @@ import {
 import { hashSeed } from '@/core/rng.ts'
 import { DEFAULT_IN, DEFAULT_OUT } from '@/easing/curve.ts'
 import { EASING_PRESET_BY_ID } from '@/easing/presets.ts'
-import type { EmitContext, LoopSafety, PresetNotice } from '@/motions/types.ts'
+import type { EmitContext, LoopSafety, ParamSpec, PresetNotice } from '@/motions/types.ts'
 
 // ---------------------------------------------------------------------------
 // 수치 유틸
@@ -86,6 +86,81 @@ export function resolveSpan(ctx: EmitContext, defaultMs: number): number {
  */
 export function lastFrame(span: number, loopSafe: LoopSafety): number {
   return loopSafe === 'seamless' ? span : Math.max(1, span - 1)
+}
+
+// ---------------------------------------------------------------------------
+// 등장 뒤에 머무는 시간
+// ---------------------------------------------------------------------------
+
+/**
+ * 등장이 끝난 뒤 그 자리에 머무는 시간. 전체 길이에서 차지하는 비율(%)이다.
+ *
+ * 등장은 기본이 반복이다 (loopFor). 머무는 구간이 없으면 다 들어온 그림이 한
+ * 프레임도 서 있지 못하고 곧바로 처음으로 돌아가, 무엇이 나타났는지 볼 틈이 없다.
+ *
+ * 왜 초가 아니라 비율인가
+ *
+ * 전체 길이는 기준선(baseSec) / 속도 하나로 정해진다 (motions/apply.ts). 머무는 시간을
+ * 초로 받아 길이에 따로 더하면, 사용자가 길이 칸에 직접 넣은 값이 재적용 때마다
+ * 머무는 만큼 다시 늘어난다. 그래서 "나타났다 사라졌다" 와 같은 규칙으로, 정해진
+ * 길이 안을 나눠 쓴다. 기본 50 은 움직인 만큼 머문다는 뜻이다.
+ */
+export const REST_DEFAULT = 50
+
+const REST_MAX = 80
+
+export const REST_PARAM: ParamSpec = {
+  key: 'rest',
+  label: '머무는 시간',
+  type: 'number',
+  min: 0,
+  max: REST_MAX,
+  step: 5,
+  unit: '%',
+  default: REST_DEFAULT,
+}
+
+/**
+ * 움직임 길이(ms)에 기본 머무는 시간을 얹은 전체 길이.
+ * 프리셋은 손으로 만진 움직임 길이를 그대로 적고 이 함수로 감싼다. 그래야 머무는
+ * 시간을 넣었다고 등장 자체가 빨라지지 않는다.
+ */
+export function withRest(motionMs: number): number {
+  return Math.round(motionMs / (1 - REST_DEFAULT / 100))
+}
+
+/**
+ * 등장이 도착하는 프레임. 마지막 키를 여기 둔다.
+ *
+ * 그 뒤로는 키가 없어서 마지막 값이 유지된다. 머무는 구간의 프레임이 서로 완전히
+ * 같아지므로 APNG 에서는 용량이 거의 늘지 않는다.
+ * 머무는 시간이 0 이면 lastFrame(span, 'once') 와 같다.
+ */
+/** 머무는 시간 노브를 0..1 의 비율로 읽는다. */
+export function restFraction(params: Readonly<Record<string, unknown>>): number {
+  const raw = params.rest
+  return clamp(typeof raw === 'number' && Number.isFinite(raw) ? raw : REST_DEFAULT, 0, REST_MAX) / 100
+}
+
+/**
+ * 움직임이 끝나는 프레임. 그 뒤는 머무는 구간이다.
+ *
+ * 비율은 **자르기 전의** 전체 길이에 건다. 느린 속도에서는 전체가 한 바퀴 상한
+ * (spanCeil)에 걸려 잘리는데, 잘린 길이에 비율을 걸면 움직임까지 같이 줄어든다.
+ * 줄어야 하는 것은 서로 똑같은 머무는 프레임이지 움직임이 아니다. 그래서 fps 도
+ * 움직임 길이만 보고 고른다 (motions/apply.ts).
+ */
+export function arriveFrame(
+  span: number,
+  ctx: Pick<EmitContext, 'params' | 'fps' | 'speed' | 'baseSec'>,
+): number {
+  const last = lastFrame(span, 'once')
+  let whole = span
+  if (ctx.baseSec !== undefined && ctx.baseSec > 0 && ctx.fps > 0) {
+    const speed = clamp(ctx.speed > 0 ? ctx.speed : 1, SPEED_MIN, SPEED_MAX)
+    whole = Math.max(span, Math.round((ctx.baseSec / speed) * ctx.fps))
+  }
+  return clamp(Math.round(whole * (1 - restFraction(ctx.params))) - 1, 1, last)
 }
 
 /** 반복 안전성에서 어울리는 반복 모드를 고른다. */

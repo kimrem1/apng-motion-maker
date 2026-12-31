@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createEmptyProject, createImageLayer, createStaticTrack, resetIdCounter } from '@/core/factory.ts'
 import type { AssetRef, Layer, MotionProject, Track } from '@/core/types.ts'
-import { gifFrameDelayMs, renderPointOf, withOutputTimeline } from '@/export/pipeline.ts'
+import { gifFrameDelayMs, renderPointOf, webpFrameDurationMs, withOutputTimeline } from '@/export/pipeline.ts'
 import { migrateProject } from '@/project/migrate.ts'
 import { addCut, assignToCut, cutRangesOf, removeCut, setCutCross, setCutFrames } from '@/state/cutActions.ts'
 import { useDocumentStore } from '@/state/document.ts'
@@ -375,6 +375,53 @@ describe('GIF 프레임 지연', () => {
       expect(d % 10).toBe(0)
       expect(d).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('브라우저가 바꿔 재생하는 짧은 지연', () => {
+  it('60fps GIF 에 10ms 지연이 섞이지 않는다', () => {
+    // 브라우저는 10ms 이하를 100ms 로 재생한다. 2,1,2,2,1,2 의 1 이 전부 덜컥거렸다.
+    for (let i = 0; i < 120; i += 1) expect(gifFrameDelayMs(60, i)).toBeGreaterThanOrEqual(20)
+  })
+
+  it('WebP 지연도 누적 시각에 맞춰 전체 길이가 맞는다', () => {
+    // 예전에는 30fps 가 프레임마다 33ms 로 깎여 1% 빨랐다.
+    for (const fps of [30, 24, 15, 12, 12.5, 25, 50]) {
+      let sum = 0
+      const frames = Math.round(fps * 4)
+      for (let i = 0; i < frames; i += 1) sum += webpFrameDurationMs(fps, i)
+      expect(sum, `${fps}fps`).toBe(Math.round((frames * 1000) / fps))
+    }
+  })
+})
+
+describe('fps 를 낮춘 내보내기의 마지막 프레임', () => {
+  function docWith(mode: 'once' | 'loop' | 'pingPong', frames: number, fps: number): MotionProject {
+    const doc = createEmptyProject()
+    doc.timeline.fps = fps
+    doc.timeline.durationFrames = frames
+    doc.timeline.loop.mode = mode
+    return doc
+  }
+  /** 출력 프레임이 가리키는 원본 프레임. */
+  const sourceFrame = (out: MotionProject, frame: number): number => {
+    const point = renderPointOf(out, frame)
+    return Math.floor(point.sec * point.doc.timeline.fps)
+  }
+
+  it('한 번만 재생과 왕복은 원본의 마지막 프레임까지 간다', () => {
+    // 한 번만 재생한 파일은 마지막 프레임에서 멈춘다. 거기 못 닿으면 덜 끝난 자세로 굳는다.
+    for (const mode of ['once', 'pingPong'] as const) {
+      const out = withOutputTimeline(docWith(mode, 50, 25), 12.5, 25)
+      expect(sourceFrame(out, 0), mode).toBe(0)
+      expect(sourceFrame(out, 24), mode).toBe(49)
+    }
+  })
+
+  it('반복은 예전처럼 한 바퀴에 고르게 걸친다', () => {
+    const out = withOutputTimeline(docWith('loop', 50, 25), 12.5, 25)
+    expect(sourceFrame(out, 0)).toBe(0)
+    expect(sourceFrame(out, 24)).toBe(48)
   })
 })
 

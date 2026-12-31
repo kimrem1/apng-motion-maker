@@ -20,6 +20,7 @@ import {
 } from './types.ts'
 
 import { folderChain } from './group.ts'
+import { layerTimeGate } from './cuts.ts'
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v)
 
@@ -176,6 +177,25 @@ export function mediaGainCurve(
  * 폴더의 눈을 끄면 안의 영상은 화면에서 사라진다. 소리도 같이 꺼져야 한다.
  * 미리보기와 내보내기가 같은 판정을 쓴다.
  */
-export function foldersVisible(layers: readonly Layer[], layer: Layer): boolean {
-  return folderChain(layers, layer).every((folder) => folder.visible)
+export function foldersVisible(layers: readonly Layer[], layer: Layer, frame?: number): boolean {
+  return folderChain(layers, layer).every(
+    // 폴더에 구간이 있으면 그 밖에서는 안의 그림이 사라진다 (core/evaluate.ts). 소리도 같다.
+    (folder) => folder.visible && (frame === undefined || layerTimeGate(folder, frame) > 0),
+  )
+}
+
+/** 영상 / 소리 레이어의 원본이 차지하는 문서 프레임. 그 외 레이어는 null. */
+export function mediaBounds(
+  layer: Layer,
+  assets: readonly AssetRef[],
+  fps: number,
+): { srcStart: number; srcEnd?: number } | null {
+  if (!isMediaLayer(layer)) return null
+  const asset = layer.assetId ? assets.find((a) => a.id === layer.assetId) : undefined
+  const srcStart = Math.round(layer.timeOffset ?? 0)
+  if (!asset || !(asset.durationSec && asset.durationSec > 0) || layer.media?.loop === true) {
+    return { srcStart }
+  }
+  const frames = mediaNaturalFrames(asset.durationSec, fps, mediaRate(layer))
+  return { srcStart, srcEnd: srcStart + frames - 1 }
 }

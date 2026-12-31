@@ -353,6 +353,16 @@ interface DocumentState {
    */
   removeLayers(layerIds: readonly string[]): void
   /**
+   * 등장 뒤에 머무는 시간(전체 길이의 %). 움직임 길이는 지키고 전체 길이를 바꾼다.
+   * 문서에 값만 적는다. 화면에 반영하려면 프리셋을 재적용해야 한다.
+   */
+  setPresetRest(percent: number): void
+  /**
+   * 레이어를 모두 지우고 앞 작업의 길이 고정, 컷, 프리셋 기록까지 걷는다.
+   * 실행취소 한 칸이다.
+   */
+  startFresh(): void
+  /**
    * 레이어를 복제해 원본 바로 위에 놓는다. 폴더는 식구까지 함께 복제한다.
    * 실행취소 한 칸이다. 돌려주는 것은 새로 생긴 레이어들의 id 다.
    */
@@ -739,6 +749,21 @@ function rescaleMediaTimeForFps(d: MotionProject, fromFps: number, toFps: number
   const total = clamp(Math.max(1, at(oldTotal)), 2, FRAMES_MAX)
   d.timeline.durationFrames = total
 
+  /*
+   * 컷도 같은 비율로 옮긴다. 두고 가면 레이어 구간은 절반이 됐는데 컷은 그대로라
+   * 서로 어긋나고, 저장했다 열면 컷 합계에 맞춰 문서가 다시 길어져 뒤 절반이 빈다.
+   * 길이를 하나씩 반올림하면 합이 틀어지므로 경계의 자리를 옮긴 뒤 차이를 쓴다.
+   */
+  if (Array.isArray(d.cuts) && d.cuts.length > 0) {
+    const ranges = cutRanges(d.cuts)
+    for (let i = 0; i < d.cuts.length; i += 1) {
+      const cut = d.cuts[i]!
+      const range = ranges[i]!
+      cut.frames = Math.max(1, at(range.end + 1) - at(range.start))
+      cut.crossFrames = Math.max(0, Math.min(at(range.crossFrames), cut.frames - 1))
+    }
+  }
+
   for (const layer of d.layers) {
     // 끝은 포함 구간이다. "다음 프레임의 자리" 를 옮긴 뒤 하나를 뺀다.
     if (typeof layer.inFrame === 'number') layer.inFrame = Math.min(total - 1, at(layer.inFrame))
@@ -1023,6 +1048,18 @@ function dropLayers(d: MotionProject, ids: readonly string[]): void {
     d.assets.splice(i, 1)
   }
 
+  /*
+   * 지운 레이어를 가리키던 것을 함께 걷는다.
+   *
+   * 프리셋 기록이 남으면 다음 레이어에 처음 거는 프리셋이 "첫 적용이 아니다" 로
+   * 판정돼 권장 fps 와 반복 방식 제안이 무시된다. 부모 연결이 남으면 저장했다 열 때
+   * "없는 레이어를 부모로 가리켜 연결을 끊었습니다" 경고가 뜬다.
+   */
+  if (d.presetRef?.layerId !== undefined && drop.has(d.presetRef.layerId)) delete d.presetRef
+  for (const layer of d.layers) {
+    if (typeof layer.parentId === 'string' && drop.has(layer.parentId)) layer.parentId = null
+  }
+
   normalizeFolderOrder(d)
 }
 
@@ -1113,9 +1150,23 @@ function isInsideFolder(d: MotionProject, layerId: string, folderId: string): bo
   return false
 }
 
+/**
+ * 방향만 골랐을 때 글자가 다 들어오는 프레임.
+ *
+ * 문서 끝까지 쓰지 않고 뒤 3할을 남긴다. 끝까지 쓰면 마지막 글자가 자리를 잡는
+ * 순간 반복이 처음으로 돌아가, 다 들어온 글을 읽을 틈이 한 프레임도 없다.
+ * 모션 탭의 글자 프리셋이 절반을 남기는 것보다 덜 남기는 이유는, 그쪽은 길이를
+ * 함께 늘리지만 여기서는 문서 길이를 건드리지 않기 때문이다. 절반을 남기면 등장이
+ * 그만큼 빨라진다. 정확한 길이는 인스펙터의 등장 시간이 정한다.
+ */
+function defaultCharInEnd(durationFrames: number): number {
+  const last = Math.max(1, durationFrames - 1)
+  return clamp(Math.round(last * 0.7), 1, last)
+}
+
 function ensureCharInTrack(d: MotionProject, layer: Layer): void {
   if (findTrack(layer, 'charIn')) return
-  writeCharInSpan(layer, 0, Math.max(1, d.timeline.durationFrames - 1))
+  writeCharInSpan(layer, 0, defaultCharInEnd(d.timeline.durationFrames))
 }
 
 /**
@@ -1128,9 +1179,8 @@ export function charInSpanOf(
   layer: Layer,
   durationFrames: number,
 ): { start: number; frames: number } {
-  const full = Math.max(1, durationFrames - 1)
   const track = findTrack(layer, 'charIn')
-  if (!track || track.keys.length === 0) return { start: 0, frames: full }
+  if (!track || track.keys.length === 0) return { start: 0, frames: defaultCharInEnd(durationFrames) }
 
   const first = track.keys[0]!
   const last = track.keys[track.keys.length - 1]!
@@ -1802,6 +1852,45 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
       mutateDoc('레이어 삭제', (d) => dropLayers(d, layerIds))
     },
 
+    setPresetRest(percent) {
+      const ref = get().doc.presetRef
+      if (!ref || !Number.isFinite(percent)) return
+      const next = clamp(Math.round(percent), 0, 80)
+      const prev = typeof ref.rest === 'number' ? ref.rest : 50
+      if (next === prev) return
+      // 재적용과 같은 키로 묶는다. 다른 키를 쓰면 슬라이더를 끄는 동안 번갈아 쌓여
+      // 실행취소가 수십 칸이 된다.
+      mutateDoc('머무는 시간', (d) => {
+        if (!d.presetRef) return
+        if (next === 50) delete d.presetRef.rest
+        else d.presetRef.rest = next
+        /*
+         * 움직임의 길이는 그대로 두고 전체 길이를 바꾼다. 비율만 바꾸면 "더 오래
+         * 머물게" 했는데 등장이 빨라진다. 사용자가 원한 것은 그게 아니다.
+         */
+        if (typeof d.presetRef.baseSec === 'number' && d.presetRef.baseSec > 0) {
+          d.presetRef.baseSec = clamp(
+            (d.presetRef.baseSec * (1 - prev / 100)) / (1 - next / 100),
+            0.04,
+            // 기준선의 상한이다 (motions/apply.ts MAX_BASE_SEC 와 같은 값).
+            12,
+          )
+          d.presetRef.restBase = true
+        }
+      }, `preset:${ref.layerId ?? ''}:${ref.id}`)
+    },
+
+    startFresh() {
+      mutateDoc('비우고 새로 시작', (d) => {
+        dropLayers(d, d.layers.map((l) => l.id))
+        // 앞 작업의 흔적이다. 남기면 새 그림에 건 첫 프리셋이 30초짜리 고정 길이와
+        // 옛 컷에 묶인다. 캔버스 크기와 fps 는 사용자가 고른 설정이라 그대로 둔다.
+        delete d.timeline.durationPinned
+        delete d.cuts
+        delete d.presetRef
+      })
+    },
+
     duplicateLayers(layerIds) {
       const created: string[] = []
       mutateDoc('레이어 복제', (d) => {
@@ -2410,8 +2499,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         if (record) layer.presetOwnership = record
         else delete layer.presetOwnership
 
+        // 머무는 시간은 프리셋을 갈아타도 따라간다 (PresetRef.rest).
+        const keptRest = d.presetRef?.rest
         d.presetRef = {
           id: presetId,
+          ...(typeof keptRest === 'number' ? { rest: keptRest } : {}),
           // 재적용 대상을 추측하지 않고 기록한다. 트랙을 내지 않는 프리셋
           // (흔들기/자글자글/지지직)은 소유 기록으로는 레이어를 역추적할 수 없다.
           layerId,
@@ -2421,6 +2513,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
           // 배수로 스냅한 결과라, 그걸 되먹이면 속도를 왕복할 때마다 길이가 늘어난다.
           ...(baseSec !== undefined ? { baseSec } : {}),
           ...(baseFps !== undefined ? { baseFps } : {}),
+          // 지금 쓰는 기준선은 머무는 시간까지 담은 길이다 (PresetRef.restBase).
+          restBase: true,
         }
       }, `preset:${layerId}:${presetId}`)
     },
@@ -2916,6 +3010,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         if (d.presetRef && d.timeline.fps > 0) {
           d.presetRef.baseSec =
             (d.timeline.durationFrames / d.timeline.fps) * d.presetRef.macro.speed
+          // 방금 넣은 것은 전체 길이다. 표식이 없으면 옛 문서로 읽혀 재적용 때 두 배가 된다.
+          d.presetRef.restBase = true
         }
       }, 'duration')
     },
@@ -2949,7 +3045,18 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
 
           if (cuts.length <= 1) delete d.cuts
           else d.cuts = cuts.map((c) => ({ ...c }))
-          d.timeline.durationFrames = clamp(Math.round(durationFrames), 2, FRAMES_MAX)
+          /*
+           * 영상이나 소리가 든 문서는 컷 합계보다 길 수 있다 (영상을 넣으면 문서가 영상
+           * 길이로 늘어난다). 거기서 컷 이름 하나만 고쳐도 문서가 컷 합계로 잘려 영상의
+           * 뒤가 사라졌다. 열 때와 같은 규칙으로 둘 중 긴 쪽을 쓴다 (project/migrate.ts).
+           */
+          const followClock = hasMediaLayers(d)
+          const wanted = Math.round(durationFrames)
+          d.timeline.durationFrames = clamp(
+            followClock ? Math.max(wanted, d.timeline.durationFrames) : wanted,
+            2,
+            FRAMES_MAX,
+          )
 
           const after = cutRanges(cuts.length > 0 ? cuts : single(d.timeline.durationFrames))
           const afterById = new Map(after.map((r) => [r.id, r]))
@@ -2979,8 +3086,21 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
             }
             setFade('inFade', old.crossFrames, next.crossFrames)
             setFade('outFade', oldOut, nextOut)
+            // 컷이 옮겨 가면 그 안의 시계도 같이 간다. 두고 가면 영상의 내용이 어긋난다.
+            if (next.start !== old.start && (followClock || hasOwnClock(layer) || isMediaLayer(layer))) {
+              const offset = (layer.timeOffset ?? 0) + (next.start - old.start)
+              if (offset !== 0) layer.timeOffset = offset
+              else delete layer.timeOffset
+            }
             layer.inFrame = next.start
             layer.outFrame = next.end
+          }
+          // 컷 길이로 정한 문서 길이도 사용자가 직접 넣은 길이다 (setDurationFrames 와
+          // 같은 이유). 되짚지 않으면 컷을 하나로 줄인 뒤 세기를 스치는 순간 옛 길이로 돌아간다.
+          if (d.presetRef && d.timeline.fps > 0) {
+            d.presetRef.baseSec =
+              (d.timeline.durationFrames / d.timeline.fps) * d.presetRef.macro.speed
+            d.presetRef.restBase = true
           }
         },
         coalesceKey,
@@ -2993,6 +3113,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
         // 재생과 내보내기는 duration 안만 돈다. 구간이 그 밖에 있으면 레이어가
         // 어디에도 안 보인다 (setLayerRanges 와 같은 클램프).
         const last = Math.max(0, d.timeline.durationFrames - 1)
+        const followClock = hasMediaLayers(d)
         for (const layer of d.layers) {
           if (!ids.has(layer.id)) continue
           if (!range) {
@@ -3000,9 +3121,28 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
             delete layer.outFrame
             delete layer.inFade
             delete layer.outFade
+            /*
+             * 시계의 시작점도 함께 지운다. 구간을 만드는 경로는 전부 "구간이 없는 줄의
+             * 시계는 0 에서 시작한다" 고 보고 만든 자리만큼 시계를 민다. 여기서 남겨 두면
+             * 지웠다 다시 만들 때마다 그만큼씩 쌓여, 모션이 점점 늦게 시작하고 영상은
+             * 구간 전체가 빈 화면이 된다. 한 바퀴 길이(timeSpan)는 박자라서 남긴다.
+             */
+            delete layer.timeOffset
             continue
           }
-          layer.inFrame = clamp(Math.round(range.inFrame), 0, last)
+          const start = clamp(Math.round(range.inFrame), 0, last)
+          /*
+           * 컷에 넣는 것은 막대를 통째로 옮기는 일이다. 시계도 같이 간다
+           * (setLayerRanges 의 shift 와 같은 규칙, 같은 조건). 두고 가면 뒤 컷에 넣은
+           * 영상이 원본의 한참 뒤를 가리켜 컷 전체가 빈다.
+           */
+          if (followClock || hasOwnClock(layer) || isMediaLayer(layer)) {
+            const from = typeof layer.inFrame === 'number' ? layer.inFrame : (layer.timeOffset ?? 0)
+            const offset = (layer.timeOffset ?? 0) + (start - from)
+            if (offset !== 0) layer.timeOffset = offset
+            else delete layer.timeOffset
+          }
+          layer.inFrame = start
           layer.outFrame = clamp(Math.round(range.outFrame), layer.inFrame, last)
           // 0 이면 키를 남기지 않는다. 아무 일도 하지 않는 값이 저장 파일에 남으면
           // 왕복 JSON 이 달라진다 (도형 / 가리기와 같은 규칙).
@@ -3074,8 +3214,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => {
           const base = options?.baseDuration
           if (followClock && typeof base === 'number' && base >= 2) {
             // 끌기 한 번 안에서는 가장 멀리 갔던 자리가 아니라 지금 자리로 길이를 정한다.
+            // 이번에 옮긴 줄만 본다. 길이를 줄일 때 문서 끝 너머에 남은 다른 줄의 구간까지
+            // 세면, 아무 클립이나 한 칸 끄는 순간 문서가 줄이기 전 길이로 되돌아간다.
             let latest = 0
             for (const layer of d.layers) {
+              if (!byId.has(layer.id)) continue
               if (typeof layer.outFrame === 'number' && layer.outFrame > latest) latest = layer.outFrame
             }
             want = Math.max(Math.round(base), latest + 1)

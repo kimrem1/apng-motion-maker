@@ -271,9 +271,6 @@ export function CommandPalette() {
           <span>
             <kbd className="mm-kbd">Enter</kbd> 실행
           </span>
-          <span>
-            <kbd className="mm-kbd">?</kbd> 단축키 목록
-          </span>
         </div>
 
         {/* 결과 수를 낭독기에 알린다. 목록이 비었을 때 침묵하면 안 된다. */}

@@ -308,7 +308,7 @@ export class PreviewMedia {
       if (this.audio && this.audio.state === 'suspended') void this.audio.resume()
       this.setGain(
         entry,
-        foldersVisible(doc.layers, layer) ? mediaGainAt(layer, frame, total) : 0,
+        foldersVisible(doc.layers, layer, frame) ? mediaGainAt(layer, frame, total) : 0,
       )
 
       const drift = Math.abs(el.currentTime - t)

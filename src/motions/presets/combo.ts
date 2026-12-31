@@ -47,7 +47,19 @@ import { KENBURNS_PRESETS } from './kenburns.ts'
 import { SHAKE_PRESETS, snapToHold } from './shake.ts'
 import { BOIL_PRESETS } from './boil.ts'
 import { GLITCH_PRESETS } from './glitch.ts'
-import { clamp, clamp01, emitDuration, loopFor, num, resolveSpan, spanCeil, type ParamBag } from './shared.ts'
+import {
+  REST_PARAM,
+  arriveFrame,
+  clamp,
+  clamp01,
+  emitDuration,
+  loopFor,
+  num,
+  resolveSpan,
+  spanCeil,
+  withRest,
+  type ParamBag,
+} from './shared.ts'
 
 // ---------------------------------------------------------------------------
 // 부품 조회
@@ -245,7 +257,8 @@ const COMBO_DEFS: ComboDef[] = [
     overscan: 'required',
     easy: false,
     size: 'normal',
-    defaultDurationMs: 640,
+    // 기준 부품(zoom.pop)과 같은 값이다. 움직임 640ms 뒤에 머문다.
+    defaultDurationMs: withRest(640),
     recommendedFps: 20,
     parts: [
       { presetId: 'zoom.pop', weight: 1, params: { from: 0.86, fade: true } },
@@ -288,6 +301,11 @@ const MIX_PARAM: ParamSpec = {
 }
 
 function buildCombo(def: ComboDef): MotionPreset {
+  /*
+   * 등장 조합은 다 들어온 뒤 머문다. 노브는 조합이 받아 부품에 그대로 넘긴다.
+   * 머무는 시간을 모르는 부품은 그 값을 버린다 (resolveLocalParams).
+   */
+  const rests = def.category === 'appear'
   const preset: MotionPreset = {
     id: def.id,
     label: def.label,
@@ -299,11 +317,14 @@ function buildCombo(def: ComboDef): MotionPreset {
     easy: def.easy,
     size: def.size,
     defaultDurationMs: def.defaultDurationMs,
-    params: [MIX_PARAM],
+    params: rests ? [MIX_PARAM, REST_PARAM] : [MIX_PARAM],
     emit(ctx: EmitContext): PresetEmission {
       // 부품 전부가 같은 길이를 쓰도록 홀드 배수에 미리 올린다.
       const span = snapToHold(resolveSpan(ctx, def.defaultDurationMs), partHoldLcm(def.parts), spanCeil(ctx))
       const mix = clamp(num(ctx.params, 'mix', 100), 0, 150) / 100
+      // 머무는 동안에는 이펙트도 쉰다. 다 들어와 서 있는 그림이 계속 깨지면 머무는 것이 아니다.
+      const arrive = rests ? arriveFrame(span, ctx) : undefined
+      const rest = ctx.params.rest
 
       // prop 이 겹치면 앞 부품이 이긴다. 기준 부품의 움직임이 보조에 덮이면
       // 사용자가 고른 이름과 화면이 어긋난다.
@@ -347,7 +368,10 @@ function buildCombo(def: ComboDef): MotionPreset {
           strength: clamp01(ctx.strength * weight),
           // 시간 축은 조합이 이미 적용했다. 여기서 또 나누면 두 번 빨라진다.
           speed: 1,
-          params: resolveLocalParams(partPreset, part.params ?? {}),
+          params: resolveLocalParams(partPreset, {
+            ...(part.params ?? {}),
+            ...(rests && typeof rest === 'number' ? { rest } : {}),
+          }),
           seed: ctx.seed,
           layerCount: ctx.layerCount ?? 1,
           // 길이를 못박은 긴 문서에서는 한 주기가 120 프레임을 넘는다. 천장을 물려주지
@@ -366,7 +390,11 @@ function buildCombo(def: ComboDef): MotionPreset {
           definesEffects = true
           for (const e of sub.effects) {
             // 이펙트도 마찬가지다. id 가 겹치면 문서에 심을 때 하나가 사라진다.
-            effects.push({ ...e, id: `c${index}.${e.id}` })
+            effects.push({
+              ...e,
+              id: `c${index}.${e.id}`,
+              ...(arrive !== undefined && e.range === undefined ? { range: [0, arrive] as [number, number] } : {}),
+            })
           }
         }
         for (const notice of sub.notices ?? []) {

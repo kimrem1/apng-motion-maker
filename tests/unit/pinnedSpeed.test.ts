@@ -308,3 +308,39 @@ describe('못박은 문서의 효과 박자', () => {
     expect(lastKey).toBeGreaterThan(200)
   })
 })
+
+describe('못박은 문서의 등장은 남는 길이만큼 머문다', () => {
+  /** 프리셋이 심은 트랙의 마지막 키 프레임. */
+  function arrival(): number {
+    const layer = useDocumentStore.getState().doc.layers[0]!
+    return Math.max(...layer.tracks.map((t) => t.keys[t.keys.length - 1]!.f))
+  }
+
+  it('권장 움직임 길이로 못박으면 그 길이를 전부 써서 들어온다', () => {
+    // 톡 튀며 등장의 움직임은 0.64초, 25fps 에서 16 프레임이다.
+    reset()
+    useDocumentStore.getState().setDurationFrames(16)
+    expect(applyAt('zoom.pop', 1).frames).toBe(16)
+    expect(arrival()).toBe(15)
+  })
+
+  it('더 길게 못박으면 등장 속도는 그대로이고 남는 구간을 서 있는다', () => {
+    reset()
+    useDocumentStore.getState().setDurationFrames(60)
+    expect(applyAt('zoom.pop', 1).frames).toBe(60)
+    expect(arrival()).toBe(15)
+    // 글자 등장도 같은 규칙이다. 움직임 1초 = 25 프레임.
+    reset()
+    useDocumentStore.getState().setDurationFrames(60)
+    applyAt('text.pop', 1)
+    const layer = useDocumentStore.getState().doc.layers[0]!
+    const charIn = layer.tracks.find((t) => t.prop === 'charIn')!
+    expect(charIn.keys[charIn.keys.length - 1]!.f).toBeLessThan(40)
+  })
+
+  it('못박지 않은 문서는 움직인 만큼 머문다', () => {
+    reset()
+    expect(applyAt('zoom.pop', 1).frames).toBe(32)
+    expect(arrival()).toBe(15)
+  })
+})

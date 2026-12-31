@@ -1145,11 +1145,13 @@ describe('presetRef 기록', () => {
  * 언제나 등속 0 -> 1 이어야 한다.
  */
 describe('등장 속도', () => {
-  it('모양을 고르면 타임라인 전체를 쓴다', () => {
+  it('모양을 고르면 뒤 3할을 남기고 들어온다. 다 들어온 글이 서 있을 틈이 있어야 한다', () => {
     s().setLayerCharAnim(L, { mode: 'left' })
     const span = charInSpanOf(s().doc.layers[0]!, s().doc.timeline.durationFrames)
     expect(span.start).toBe(0)
-    expect(span.frames).toBe(s().doc.timeline.durationFrames - 1)
+    const last = s().doc.timeline.durationFrames - 1
+    expect(span.frames).toBe(Math.round(last * 0.7))
+    expect(span.frames).toBeLessThan(last)
   })
 
   it('길이를 줄이면 같은 프레임에서 더 많이 들어와 있다', () => {

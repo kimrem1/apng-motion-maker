@@ -36,7 +36,8 @@ import {
 export const OVERLAY_ATTR = 'data-mm-shortcut-overlay'
 
 /** 입력 필드 안에서는 브라우저 기본 동작이 이겨야 하는 키. */
-const BROWSER_RESERVED = new Set(['a', 'c', 'v', 'x', 'z'])
+// y 는 다시 실행이다. 빼 두면 글자 칸에서 Ctrl+Z 는 칸의 것이고 Ctrl+Y 는 문서의 것이 된다.
+const BROWSER_RESERVED = new Set(['a', 'c', 'v', 'x', 'y', 'z'])
 
 /** Space / Enter 로 눌리는 것들. 포커스가 여기 있으면 Space 를 가로채지 않는다. */
 const ACTIVATABLE =

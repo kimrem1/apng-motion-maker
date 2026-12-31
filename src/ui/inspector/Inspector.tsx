@@ -34,7 +34,8 @@ import {
 } from '@/core/types.ts'
 import { REVEAL_LIMITS, REVEAL_MODE_LABELS, REVEAL_SLATS_LABELS } from '@/core/reveal.ts'
 import { hasMediaLayers } from '@/core/media.ts'
-import { isAnimated, readStaticValue, useDocumentStore } from '@/state/document.ts'
+import { layerKeyFrame, unitScale } from '@/core/evaluate.ts'
+import { getTrack, isAnimated, readStaticValue, useDocumentStore } from '@/state/document.ts'
 import { AnimateToggle } from '@/ui/inspector/AnimateToggle.tsx'
 import { EffectStack } from '@/ui/effects/EffectStack.tsx'
 import { LayerProperties } from '@/ui/layers/LayerProperties.tsx'
@@ -294,7 +295,11 @@ function LayerSection({ layer }: { layer: Layer }) {
   const setValueAtFrame = useDocumentStore((s) => s.setValueAtFrame)
   const setLayerPerspective = useDocumentStore((s) => s.setLayerPerspective)
   const setLayerTint = useDocumentStore((s) => s.setLayerTint)
-  const frame = useUiStore((s) => s.playheadFrame)
+  const docFrame = useUiStore((s) => s.playheadFrame)
+  const canvas = useDocumentStore((s) => s.doc.canvas)
+  const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
+  // 키는 레이어의 트랙 프레임에 있다. 자기 시계나 배수가 걸리면 문서 프레임과 다르다.
+  const frame = layerKeyFrame(layer, docFrame, durationFrames)
   const isFolder = layer.type === 'group'
 
   // 한 번의 편집이 쓰는 프레임. 규칙은 useEditFrame.ts 한 곳에만 있다.
@@ -310,14 +315,25 @@ function LayerSection({ layer }: { layer: Layer }) {
     readStaticValue(layer, prop, frame)
   const write = (prop: Parameters<typeof readStaticValue>[1], value: number): void => {
     // 포커스 없이 값이 들어오는 경로(스피너 등)도 여기서 세션을 연다.
-    const at = beginEdit()
+    const at = layerKeyFrame(layer, beginEdit(), durationFrames)
     if (isAnimated(layer, prop)) setValueAtFrame(layer.id, prop, at, value)
     else setStaticValue(layer.id, prop, value)
   }
 
+  /*
+   * 위치 칸은 px 로 보여 준다. 그런데 이동 프리셋과 도형 세트는 캔버스 비율(%)
+   * 트랙을 낸다. 환산 없이 읽으면 "-6 px" 라 적힌 그림이 실제로는 30px 밀려 있고,
+   * 100 을 넣으면 캔버스 폭만큼 날아간다. 트랙의 단위는 그대로 두고 칸에서만 바꾼다.
+   */
+  const pxPerUnit = (prop: 'translateX' | 'translateY'): number => {
+    const scale = unitScale(prop, getTrack(layer, prop)?.unit ?? 'px', canvas)
+    return scale !== 0 && Number.isFinite(scale) ? scale : 1
+  }
+  const roundPx = (v: number): number => Math.round(v * 100) / 100
+
   const [ax, ay] = layer.anchor
-  const tx = read('translateX')
-  const ty = read('translateY')
+  const tx = roundPx(read('translateX') * pxPerUnit('translateX'))
+  const ty = roundPx(read('translateY') * pxPerUnit('translateY'))
   const scalePercent = read('scale') * 100
   const rotate = read('rotate')
   const rotateX = read('rotateX')
@@ -373,7 +389,7 @@ function LayerSection({ layer }: { layer: Layer }) {
 
         <div className="mm-row-2">
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="translateX" frame={frame} label="가로 위치" />
+            <AnimateToggle layerId={layer.id} prop="translateX" frame={docFrame} label="가로 위치" />
             <NumberField
               label="위치 X"
               value={tx}
@@ -381,11 +397,11 @@ function LayerSection({ layer }: { layer: Layer }) {
               ariaLabel="가로 위치(px)"
               onEditStart={beginEdit}
               onEditEnd={endEdit}
-              onChange={(v) => write('translateX', v)}
+              onChange={(v) => write('translateX', v / pxPerUnit('translateX'))}
             />
           </div>
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="translateY" frame={frame} label="세로 위치" />
+            <AnimateToggle layerId={layer.id} prop="translateY" frame={docFrame} label="세로 위치" />
             <NumberField
               label="위치 Y"
               value={ty}
@@ -393,7 +409,7 @@ function LayerSection({ layer }: { layer: Layer }) {
               ariaLabel="세로 위치(px)"
               onEditStart={beginEdit}
               onEditEnd={endEdit}
-              onChange={(v) => write('translateY', v)}
+              onChange={(v) => write('translateY', v / pxPerUnit('translateY'))}
             />
           </div>
         </div>
@@ -401,7 +417,7 @@ function LayerSection({ layer }: { layer: Layer }) {
         <div className="mm-row-2">
           {/* UI 는 퍼센트, 문서는 배율이다. */}
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="scale" frame={frame} label="크기" />
+            <AnimateToggle layerId={layer.id} prop="scale" frame={docFrame} label="크기" />
             <NumberField
               label="크기"
               value={scalePercent}
@@ -411,11 +427,12 @@ function LayerSection({ layer }: { layer: Layer }) {
               ariaLabel="크기(퍼센트)"
               onEditStart={beginEdit}
               onEditEnd={endEdit}
-              onChange={(v) => write('scale', v / 100)}
+              // 0 이면 그림이 사라지고 음수면 뒤집힌다. 칸의 min 은 표시일 뿐 막아 주지 않는다.
+              onChange={(v) => write('scale', Math.max(0.01, v / 100))}
             />
           </div>
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="rotate" frame={frame} label="회전" />
+            <AnimateToggle layerId={layer.id} prop="rotate" frame={docFrame} label="회전" />
             <NumberField
               label="회전"
               value={rotate}
@@ -431,7 +448,7 @@ function LayerSection({ layer }: { layer: Layer }) {
 
         <div className="mm-row-2">
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="rotateY" frame={frame} label="세로축 회전" />
+            <AnimateToggle layerId={layer.id} prop="rotateY" frame={docFrame} label="세로축 회전" />
             <NumberField
               label="세로축 회전"
               value={rotateY}
@@ -444,7 +461,7 @@ function LayerSection({ layer }: { layer: Layer }) {
             />
           </div>
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="rotateX" frame={frame} label="가로축 회전" />
+            <AnimateToggle layerId={layer.id} prop="rotateX" frame={docFrame} label="가로축 회전" />
             <NumberField
               label="가로축 회전"
               value={rotateX}
@@ -482,7 +499,7 @@ function LayerSection({ layer }: { layer: Layer }) {
 
         {/* UI 는 0~100, 문서는 0~1 이다. */}
         <div className="mm-anim-row">
-          <AnimateToggle layerId={layer.id} prop="opacity" frame={frame} label="불투명도" />
+          <AnimateToggle layerId={layer.id} prop="opacity" frame={docFrame} label="불투명도" />
           <NumberField
             label="불투명도"
             value={opacityPercent}
@@ -500,7 +517,7 @@ function LayerSection({ layer }: { layer: Layer }) {
         {/* 흐림. 폴더는 픽셀이 없어 흐릴 것이 없다. */}
         {isFolder ? null : (
           <div className="mm-anim-row">
-            <AnimateToggle layerId={layer.id} prop="blur" frame={frame} label="흐림" />
+            <AnimateToggle layerId={layer.id} prop="blur" frame={docFrame} label="흐림" />
             <NumberField
               label="흐림"
               value={blurPx}
@@ -579,7 +596,9 @@ function RevealSection({ layer }: { layer: Layer }) {
   const setLayerReveal = useDocumentStore((s) => s.setLayerReveal)
   const setStaticValue = useDocumentStore((s) => s.setStaticValue)
   const setValueAtFrame = useDocumentStore((s) => s.setValueAtFrame)
-  const frame = useUiStore((s) => s.playheadFrame)
+  const docFrame = useUiStore((s) => s.playheadFrame)
+  const durationFrames = useDocumentStore((s) => s.doc.timeline.durationFrames)
+  const frame = layerKeyFrame(layer, docFrame, durationFrames)
   const spec = layer.reveal
   const mode: RevealMode = spec?.mode ?? 'none'
   const active = mode !== 'none'
@@ -597,7 +616,7 @@ function RevealSection({ layer }: { layer: Layer }) {
   function writeProgress(value: number): void {
     // 레이어 섹션과 같은 편집 세션을 쓴다. 없으면 재생 중에 두 자리 수를 입력할 때
     // 서로 다른 프레임에 키가 두 개 생긴다 (useEditFrame.ts).
-    const at = beginEdit()
+    const at = layerKeyFrame(layer, beginEdit(), durationFrames)
     if (isAnimated(layer, 'reveal')) setValueAtFrame(layer.id, 'reveal', at, value)
     else setStaticValue(layer.id, 'reveal', value)
   }
@@ -671,7 +690,7 @@ function RevealSection({ layer }: { layer: Layer }) {
             />
 
             <div className="mm-anim-row">
-              <AnimateToggle layerId={layer.id} prop="reveal" frame={frame} label="가리기" />
+              <AnimateToggle layerId={layer.id} prop="reveal" frame={docFrame} label="가리기" />
               <NumberField
                 label="진행률"
                 value={progressPercent}

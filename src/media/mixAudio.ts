@@ -10,6 +10,7 @@
  */
 
 import { layerRange } from '@/core/cuts.ts'
+import { folderChain } from '@/core/group.ts'
 import { foldersVisible, isMediaLayer, mediaGainCurve, mediaRate } from '@/core/media.ts'
 import type { Layer, MotionProject } from '@/core/types.ts'
 import { mediaStore } from '@/state/mediaStore.ts'
@@ -60,12 +61,20 @@ export function planAudioClips(doc: MotionProject): AudioClipPlan[] {
     const sourceSec = asset.durationSec ?? 0
     const rate = mediaRate(layer)
     const loop = layer.media?.loop === true
+    // 문서 끝 너머로 밀려난 클립이다. layerRange 가 마지막 프레임으로 접어 주는 바람에
+    // 미리보기에서는 안 들리는 소리가 파일의 마지막 프레임에 한 칸 찍혔다.
+    if (typeof layer.inFrame === 'number' && layer.inFrame > total - 1) continue
     const range = layerRange(layer, total)
     const origin = Math.round(layer.timeOffset ?? 0)
 
     // 원본의 0초보다 앞선 구간에는 소리가 없다 (core/media.ts mediaSourceSec 와 같은 규칙).
-    const first = Math.max(range.start, origin)
+    let first = Math.max(range.start, origin)
     let last = range.end
+    // 담긴 폴더에 구간이 있으면 그 안에서만 들린다 (그림과 같은 규칙).
+    for (const folder of folderChain(doc.layers, layer)) {
+      if (typeof folder.inFrame === 'number') first = Math.max(first, Math.round(folder.inFrame))
+      if (typeof folder.outFrame === 'number') last = Math.min(last, Math.round(folder.outFrame))
+    }
     if (!loop) {
       // 원본이 끝난 뒤에도 소리가 없다.
       const lastWithSound = origin + Math.ceil((sourceSec / rate) * fps) - 1

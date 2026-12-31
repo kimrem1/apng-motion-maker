@@ -479,7 +479,14 @@ export function macroReapplyPending(): boolean {
  * 드래그가 끝났을 때(포인터업/키업/블러) 부른다. 대기 중인 재적용을 지금 확정한다.
  * 노브가 실제로 움직인 적이 없으면(livePending false) 아무것도 하지 않는다.
  */
-export function commitMacroNow(): PresetApplyReport | null {
+export function commitMacroNow(options?: {
+  /**
+   * 세기와 속도가 문서와 같아도 재적용한다. 머무는 시간처럼 그 둘이 아닌 노브가
+   * 움직였을 때 쓴다. 빼면 슬라이더를 한 번 눌렀다 떼는 조작이 통째로 버려진다
+   * (예약된 발화는 여기서 취소되고, 아래 비교는 "바뀐 것이 없다" 로 본다).
+   */
+  force?: boolean
+}): PresetApplyReport | null {
   if (liveTimer !== null) {
     clearTimeout(liveTimer)
     liveTimer = null
@@ -492,7 +499,9 @@ export function commitMacroNow(): PresetApplyReport | null {
   // 재적용해도 트랙 id 만 갈리는 무의미한 변경이 생기므로 건너뛴다.
   const macro = useDocumentStore.getState().doc.presetRef?.macro
   const ui = usePresetUiStore.getState()
-  if (macro && macro.speed === ui.speed && macro.strength === ui.strength) return null
+  if (options?.force !== true && macro && macro.speed === ui.speed && macro.strength === ui.strength) {
+    return null
+  }
   liveLastAppliedAt = Date.now()
   return applyLive(id)
 }

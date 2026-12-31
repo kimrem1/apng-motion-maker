@@ -24,6 +24,9 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 
+import { hasOwnClock } from '@/core/clock.ts'
+import { hasMediaLayers } from '@/core/media.ts'
+import { MOTION_PRESET_BY_ID } from '@/motions/registry.ts'
 import { assetRegistry } from '@/state/assets.ts'
 import { useDocumentStore } from '@/state/document.ts'
 import {
@@ -108,6 +111,26 @@ export function PresetGallery() {
   const toggleFavorite = usePresetUiStore((s) => s.toggleFavorite)
   const toggleCompare = usePresetUiStore((s) => s.toggleCompare)
   const clearCompare = usePresetUiStore((s) => s.clearCompare)
+
+  /*
+   * 머무는 시간 노브. 등장 프리셋이 걸려 있을 때만 보인다.
+   *
+   * 길이를 못박았거나, 컷이 여러 개거나, 영상이 든 문서에서는 숨긴다. 거기서는 길이를
+   * 프리셋이 정하지 않고, 모션이 끝난 뒤 남는 길이가 곧 머무는 시간이다
+   * (motions/apply.ts applyPresetPinned). 움직이지 않는 손잡이를 보여 주지 않는다.
+   */
+  const restOwner = doc.presetRef?.layerId
+    ? doc.layers.find((l) => l.id === doc.presetRef?.layerId)
+    : undefined
+  const restKnob =
+    doc.presetRef !== undefined &&
+    doc.presetRef.dirty !== true &&
+    MOTION_PRESET_BY_ID.get(doc.presetRef.id)?.params.some((p) => p.key === 'rest') === true &&
+    doc.timeline.durationPinned !== true &&
+    (doc.cuts?.length ?? 0) <= 1 &&
+    !hasMediaLayers(doc) &&
+    !(restOwner && hasOwnClock(restOwner))
+  const restValue = typeof doc.presetRef?.rest === 'number' ? doc.presetRef.rest : 50
 
   const [showAll, setShowAll] = useState(false)
   const [focusedIndex, setFocusedIndex] = useState(0)
@@ -519,6 +542,27 @@ export function PresetGallery() {
             onBlur={() => commitMacroNow()}
           />
         </label>
+        {restKnob ? (
+          <label className="mm-field mm-preset-knob">
+            <span className="mm-field-label">머무는 시간</span>
+            <input
+              type="range"
+              min={0}
+              max={80}
+              step={5}
+              value={restValue}
+              aria-valuetext={`전체 길이의 ${restValue}%`}
+              title="다 들어온 뒤 그 자리에 서 있는 시간입니다. 움직임의 빠르기는 바뀌지 않습니다."
+              onChange={(e) => {
+                useDocumentStore.getState().setPresetRest(Number(e.target.value))
+                reapplyAppliedPresetSoon()
+              }}
+              onPointerUp={() => commitMacroNow({ force: true })}
+              onKeyUp={() => commitMacroNow({ force: true })}
+              onBlur={() => commitMacroNow({ force: true })}
+            />
+          </label>
+        ) : null}
       </div>
 
       {knobNote ? (

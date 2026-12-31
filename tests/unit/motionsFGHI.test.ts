@@ -1040,7 +1040,9 @@ describe('이음새 없는 루프', () => {
   it('왕복 전용과 1회 재생의 트랙은 마지막 출력 프레임에서 끝난다', () => {
     for (const preset of NEW_PRESETS) {
       if (preset.loopSafe === 'seamless') continue
-      const e = emit(preset)
+      // 등장 조합은 다 들어온 뒤 머문다. 머무는 시간을 0 으로 두면 예전 규칙 그대로다.
+      const rests = preset.params.some((p) => p.key === 'rest')
+      const e = emit(preset, rests ? { params: { rest: 0 } } : {})
       if (e.tracks.length === 0) continue
       const ends = e.tracks.map((t) => t.keys[t.keys.length - 1]!.f)
       expect(Math.max(...ends), preset.id).toBe(e.durationFrames - 1)

@@ -204,7 +204,23 @@ export interface ApplyBundleResult {
  * 픽셀을 먼저 올리고 문서를 나중에 바꾼다. 순서를 뒤집으면 렌더러가 텍스처 없는
  * 문서를 한 프레임 그려서 화면이 한 번 깜빡인다.
  */
-export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleResult> {
+/** 디코딩하는 사이 사정이 바뀌어 문서를 갈아 끼우지 않았다. 실패가 아니다. */
+export class BundleSkipped extends Error {
+  constructor() {
+    super('bundle skipped')
+    this.name = 'BundleSkipped'
+  }
+}
+
+/**
+ * @param proceed 문서를 갈아 끼우기 직전에 묻는다. false 면 아무것도 바꾸지 않고
+ *   BundleSkipped 를 던진다. 그림이 많으면 디코딩에 몇 초가 걸리고 그 사이 사용자가
+ *   새 그림을 넣을 수 있다 (이어 열기).
+ */
+export async function applyBundle(
+  bundle: ProjectBundle,
+  proceed?: () => boolean,
+): Promise<ApplyBundleResult> {
   const missingAssetIds: string[] = []
   const decoded = new Map<string, ImageBitmap>()
   const media = new Map<string, Blob>()
@@ -240,6 +256,11 @@ export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleRes
     } catch {
       missingAssetIds.push(ref.id)
     }
+  }
+
+  if (proceed && !proceed()) {
+    for (const bitmap of decoded.values()) bitmap.close()
+    throw new BundleSkipped()
   }
 
   const previous = useDocumentStore.getState().doc
@@ -289,8 +310,8 @@ export async function applyBundle(bundle: ProjectBundle): Promise<ApplyBundleRes
   return { missingAssetIds }
 }
 
-export async function restoreBundle(bundle: ProjectBundle): Promise<void> {
-  await applyBundle(bundle)
+export async function restoreBundle(bundle: ProjectBundle, proceed?: () => boolean): Promise<void> {
+  await applyBundle(bundle, proceed)
 }
 
 /**

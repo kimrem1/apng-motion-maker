@@ -20,7 +20,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 
 import type { MotionProject } from '@/core/types.ts'
 import { migrateProject } from '@/project/migrate.ts'
-import { bitmapToPng, restoreBundle } from '@/project/io.ts'
+import { BundleSkipped, bitmapToPng, restoreBundle } from '@/project/io.ts'
 
 import { assetRegistry } from './assets.ts'
 import { mediaStore } from './mediaStore.ts'
@@ -591,7 +591,11 @@ export async function hasRecovery(): Promise<RecoveryInfo | null> {
  * 배너가 안내한 키를 그대로 받아야 한다. 배너를 띄운 뒤 자동저장이 빈 스냅샷을
  * 몇 개 쌓아도 복구 대상이 흔들리지 않는다.
  */
-export async function restoreRecovery(id?: number): Promise<boolean> {
+export async function restoreRecovery(
+  id?: number,
+  /** 문서를 갈아 끼우기 직전에 묻는다. false 면 열지 않고 'skipped' 를 돌려준다. */
+  proceed?: () => boolean,
+): Promise<boolean | 'skipped'> {
   try {
     const held = pendingRecovery && (id === undefined || pendingRecovery.id === id) ? pendingRecovery : null
     let doc: MotionProject
@@ -617,7 +621,7 @@ export async function restoreRecovery(id?: number): Promise<boolean> {
         if (record) takeRecord(record, assets, media)
       }
     }
-    await restoreBundle({ doc, assets, media })
+    await restoreBundle({ doc, assets, media }, proceed)
     // 다 열린 뒤에 놓는다. 여는 도중 실패하면 [다시 시도] 가 같은 것을 다시 집어야 한다.
     // 꼬리로 이어 여는 경우(TAIL_ID)는 DB 에 같은 키의 스냅샷이 없어 이것이 유일한 출처다.
     pendingRecovery = null
@@ -654,6 +658,11 @@ export async function restoreRecovery(id?: number): Promise<boolean> {
 
     return true
   } catch (err) {
+    if (err instanceof BundleSkipped) {
+      // 여는 사이 사용자가 새 작업을 시작했다. 덮지 않고 물러난다.
+      pendingRecovery = null
+      return 'skipped'
+    }
     report('작업을 복구하지 못했습니다.', err)
     return false
   }

@@ -52,7 +52,9 @@ out vec4 fragColor;
 void main() {
   vec4 c = texture(u_image, v_uv);
   vec3 rgb = mix(c.rgb, u_tintColor, u_tintAmount);
-  float a = c.a * u_opacity * u_charAlpha * mmRevealMask(v_box);
+  // 글자 상자 밖으로 삐져나온 잉크(기울임꼴, 받침)는 가장 가까운 변의 값을 쓴다.
+  // 그대로 넘기면 가리기가 다 걷힌 뒤에도 상자 밖이 잘려 나간다.
+  float a = c.a * u_opacity * u_charAlpha * mmRevealMask(clamp(v_box, 0.0, 1.0));
   fragColor = vec4(rgb * a, a);
 }
 `
