@@ -118,7 +118,8 @@ function revealTracks(end: number, strength: number, fade: boolean, out: boolean
         out
           ? [{ f: 0, v: 1 }, { f: end, v: 1 + settle }]
           : [{ f: 0, v: 1 + settle }, { f: end, v: 1 }],
-        'easeOutQuint',
+        // 넘치지 않는 곡선이어야 한다. 배율이 1 아래로 내려가면 가장자리가 빈다.
+        'chewSoft',
       ),
     ),
   ]
@@ -284,8 +285,8 @@ const cardIn: MotionPreset = {
     const fadeEnd = clamp(Math.round(end * 0.4), 1, end)
 
     const tracks = [
-      track('rotateY', 'deg', buildKeys([{ f: 0, v: angle }, { f: end, v: 0 }], 'easeOutQuint')),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutCirc')),
+      track('rotateY', 'deg', buildKeys([{ f: 0, v: angle }, { f: end, v: 0 }], 'chewIn')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
     return {
       tracks,
@@ -328,13 +329,13 @@ const unfoldIn: MotionPreset = {
     const fadeEnd = clamp(Math.round(end * 0.45), 1, end)
 
     const tracks = [
-      track('rotateX', 'deg', buildKeys([{ f: 0, v: -angle }, { f: end, v: 0 }], 'easeOutQuint')),
+      track('rotateX', 'deg', buildKeys([{ f: 0, v: -angle }, { f: end, v: 0 }], 'chewIn')),
       track(
         'translateY',
         'percentOfCanvas',
-        buildKeys([{ f: 0, v: lift }, { f: end, v: 0 }], 'easeOutQuint'),
+        buildKeys([{ f: 0, v: lift }, { f: end, v: 0 }], 'chewIn'),
       ),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutCirc')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
     return {
       tracks,
@@ -478,20 +479,20 @@ const cardOut: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 700,
+  defaultDurationMs: 800,
   params: [
     { key: 'angle', label: '끝 각도', type: 'number', min: 30, max: 88, step: 1, unit: '도', default: 82 },
     { key: 'depth', label: '원근 세기', type: 'number', min: 1, max: 8, step: 0.5, default: 2.5 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 800)
     const end = lastFrame(span, 'once')
     const angle = clamp(num(ctx.params, 'angle', 82) * gainOf(ctx.strength), 10, 88)
     const fadeStart = clamp(Math.round(end * 0.5), 0, Math.max(0, end - 1))
 
     const tracks = [
-      track('rotateY', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: -angle }], 'easeInExpo')),
-      track('opacity', 'ratio', buildKeys([{ f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInExpo')),
+      track('rotateY', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: -angle }], 'chewOut')),
+      track('opacity', 'ratio', buildKeys([{ f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInQuad')),
     ]
     return {
       tracks,
@@ -910,9 +911,9 @@ const hingeIn: MotionPreset = {
       track(
         hinge.prop,
         'deg',
-        buildKeys([{ f: 0, v: hinge.sign * angle }, { f: end, v: 0 }], 'easeOutQuint'),
+        buildKeys([{ f: 0, v: hinge.sign * angle }, { f: end, v: 0 }], 'chewIn'),
       ),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutCirc')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
     return {
       tracks,

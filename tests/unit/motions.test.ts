@@ -885,3 +885,98 @@ describe('뒤에 들어온 프리셋', () => {
     expect(out.keys[out.keys.length - 1]!.v).toBe(inn.keys[0]!.v)
   })
 })
+
+// ---------------------------------------------------------------------------
+// 속도감
+// ---------------------------------------------------------------------------
+
+/**
+ * 등장과 사라짐의 속도감.
+ *
+ * 한때 등장 프리셋 대부분이 "부드럽게 끝" 계열 곡선을 썼다. 그 곡선은 첫 프레임이
+ * 가장 빨라서 16프레임 중 첫 두 프레임에 절반을 가 버리고 나머지는 서 있었다.
+ * 눈에는 "휙 지나가고 끝" 이다. 여기서는 곡선의 이름이 아니라 결과를 잰다.
+ */
+describe('속도감', () => {
+  /** 프레임마다의 값. 0 부터 끝 키까지. */
+  function valuesOf(emission: PresetEmission, prop: string): number[] {
+    const track = emission.tracks.find((t) => t.prop === prop)!
+    const end = track.keys[track.keys.length - 1]!.f
+    const out: number[] = []
+    for (let f = 0; f <= end; f += 1) out.push(evalTrack(track, f) ?? 0)
+    return out
+  }
+
+  /** 한 프레임에 가는 거리의 최댓값과 그 프레임. 전체 이동 거리에 대한 비율이다. */
+  function peakStep(values: number[]): { ratio: number; at: number } {
+    const travel = Math.abs(values[values.length - 1]! - values[0]!)
+    let ratio = 0
+    let at = 0
+    for (let i = 0; i + 1 < values.length; i += 1) {
+      const step = Math.abs(values[i + 1]! - values[i]!) / travel
+      if (step > ratio) {
+        ratio = step
+        at = i
+      }
+    }
+    return { ratio, at }
+  }
+
+  const ARRIVALS: Array<[id: string, prop: string]> = [
+    ['zoom.pop', 'scale'],
+    ['slide.inFade', 'translateX'],
+    ['zoom.upIn', 'scale'],
+    ['zoom.downIn', 'scale'],
+    ['spin.in', 'rotate'],
+    ['blur.in', 'blur'],
+    ['flip3d.cardIn', 'rotateY'],
+    ['slide.left', 'translateX'],
+    ['rotate.cw', 'rotate'],
+  ]
+
+  it('도착하는 모션은 첫 프레임이 가장 빠르지 않고 한 프레임에 2할 남짓 넘게 가지 않는다', () => {
+    for (const [id, prop] of ARRIVALS) {
+      const values = valuesOf(emit(MOTION_PRESET_BY_ID.get(id)!), prop)
+      const peak = peakStep(values)
+      expect(peak.at, `${id} 가장 빠른 프레임`).toBeGreaterThan(0)
+      // 예전 곡선은 같은 조건에서 0.27 안팎이었다.
+      expect(peak.ratio, `${id} 프레임당 최대 이동`).toBeLessThan(0.22)
+    }
+  })
+
+  it('톡 튀는 등장은 목표를 눈에 보이게 넘었다가 돌아온다', () => {
+    for (const id of ['zoom.pop', 'spin.in', 'combo.shineIn']) {
+      const values = valuesOf(emit(MOTION_PRESET_BY_ID.get(id)!), 'scale')
+      const travel = 1 - values[0]!
+      // 이동 거리의 1할 이상 넘친다. 예전 곡선은 2% 라 튀는 것이 보이지 않았다.
+      expect((Math.max(...values) - 1) / travel, id).toBeGreaterThan(0.1)
+      expect(values[values.length - 1], id).toBeCloseTo(1, 6)
+    }
+  })
+
+  it('넘치면 안 되는 값은 넘치지 않는다', () => {
+    // 흐림은 음수가 없고, 채우기 배율은 1 아래로 내려가면 가장자리가 빈다.
+    const blur = valuesOf(emit(MOTION_PRESET_BY_ID.get('blur.in')!), 'blur')
+    expect(Math.min(...blur)).toBeGreaterThanOrEqual(0)
+    for (const id of ['zoom.downIn', 'blur.in', 'reveal.wipeIn']) {
+      const scale = valuesOf(emit(MOTION_PRESET_BY_ID.get(id)!), 'scale')
+      expect(Math.min(...scale), id).toBeGreaterThanOrEqual(1 - 1e-9)
+    }
+  })
+
+  it('떠나는 모션은 반대쪽으로 움찔한 뒤에 나가고 마지막 프레임에 몰리지 않는다', () => {
+    const cases: Array<[id: string, prop: string]> = [
+      ['slide.outFade', 'translateX'],
+      ['spin.out', 'rotate'],
+      ['flip3d.cardOut', 'rotateY'],
+    ]
+    for (const [id, prop] of cases) {
+      const values = valuesOf(emit(MOTION_PRESET_BY_ID.get(id)!), prop)
+      const dir = Math.sign(values[values.length - 1]! - values[0]!)
+      // 초반 어딘가에서 나가는 방향의 반대쪽에 있다.
+      const pulled = values.slice(0, Math.ceil(values.length / 2)).some((v) => (v - values[0]!) * dir < -1e-6)
+      expect(pulled, `${id} 움찔`).toBe(true)
+      expect(peakStep(values).ratio, `${id} 프레임당 최대 이동`).toBeLessThan(0.25)
+    }
+  })
+})

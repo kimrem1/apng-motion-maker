@@ -205,7 +205,7 @@ const COMBO_DEFS: ComboDef[] = [
     overscan: 'auto',
     easy: false,
     size: 'normal',
-    defaultDurationMs: 600,
+    defaultDurationMs: 720,
     recommendedFps: 20,
     parts: [
       { presetId: 'zoom.punch', weight: 1, params: { peak: 18, settle: 4 } },
@@ -245,7 +245,7 @@ const COMBO_DEFS: ComboDef[] = [
     overscan: 'required',
     easy: false,
     size: 'normal',
-    defaultDurationMs: 600,
+    defaultDurationMs: 640,
     recommendedFps: 20,
     parts: [
       { presetId: 'zoom.pop', weight: 1, params: { from: 0.86, fade: true } },

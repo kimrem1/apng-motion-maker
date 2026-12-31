@@ -33,7 +33,9 @@ import {
 /**
  * 톡 튀며 등장.
  * 목표보다 살짝 넘었다가 돌아오는 오버슈트가 쫀득함의 정체다.
- * 오버슈트는 값 키프레임이 아니라 popBack 핸들(0.34, 1.25, 0.64, 1)에서 나온다.
+ * 오버슈트는 값 키프레임이 아니라 chewPop 핸들(0.3, 0.3, 0.3, 1.6)에서 나온다.
+ * 예전의 popBack 은 넘치는 양이 이동 거리의 2% 라 튀는 것이 보이지 않았고,
+ * 첫 프레임이 가장 빨라 "휙" 으로 읽혔다 (easing/presets.ts 의 chewIn 주석).
  * 시작 구간의 k 가 1 미만이라 캔버스를 채워야 하는 레이어에서는 보정이 필요하다.
  */
 const zoomPop: MotionPreset = {
@@ -46,23 +48,23 @@ const zoomPop: MotionPreset = {
   overscan: 'required',
   easy: true,
   size: 'light',
-  defaultDurationMs: 500,
+  defaultDurationMs: 640,
   params: [
     { key: 'from', label: '시작 크기', type: 'number', min: 0.5, max: 0.98, step: 0.01, default: 0.86 },
     { key: 'fade', label: '흐리게 시작', type: 'boolean', default: true },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 500)
+    const span = resolveSpan(ctx, 640)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const from = clamp(1 - (1 - num(ctx.params, 'from', 0.86)) * gain, 0.5, 0.98)
 
-    const tracks = [track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'popBack'))]
+    const tracks = [track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'chewPop'))]
 
     if (bool(ctx.params, 'fade', true)) {
       // 크기보다 투명도를 먼저 끝내야 튀는 순간이 또렷하게 보인다.
-      const fadeEnd = clamp(Math.round(end * 0.5), 1, end)
-      tracks.push(track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutCirc')))
+      const fadeEnd = clamp(Math.round(end * 0.4), 1, end)
+      tracks.push(track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')))
     }
 
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
@@ -92,7 +94,7 @@ const fadeIn: MotionPreset = {
     const points = delay > 0
       ? [{ f: 0, v: 0 }, { f: delay, v: 0 }, { f: end, v: 1 }]
       : [{ f: 0, v: 0 }, { f: end, v: 1 }]
-    const tracks = [track('opacity', 'ratio', buildKeys(points, 'easeOutCirc'))]
+    const tracks = [track('opacity', 'ratio', buildKeys(points, 'chewSoft'))]
 
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
   },
@@ -112,24 +114,24 @@ const slideInFade: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'light',
-  defaultDurationMs: 700,
+  defaultDurationMs: 800,
   params: [
     { key: 'direction', label: '들어오는 방향', type: 'select', options: DIRECTION_OPTIONS, default: 'left' },
     { key: 'distance', label: '이동 거리', type: 'number', min: 2, max: 40, step: 1, unit: '%', default: 10 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 800)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const dir = directionVector(str(ctx.params, 'direction', 'left'))
     const distance = clamp(num(ctx.params, 'distance', 10) * gain, 1, 60) * dir.sign
 
-    // 투명도는 6할 지점에서 끝낸다. 끝까지 흐리면 도착이 흐지부지해진다.
-    const fadeEnd = clamp(Math.round(end * 0.6), 1, end)
+    // 투명도는 절반 지점에서 끝낸다. 끝까지 흐리면 넘쳤다 돌아오는 도착이 안 보인다.
+    const fadeEnd = clamp(Math.round(end * 0.5), 1, end)
 
     const tracks = [
-      track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: distance }, { f: end, v: 0 }], 'easeOutQuint')),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuint')),
+      track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: distance }, { f: end, v: 0 }], 'chewIn')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
 
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
@@ -160,7 +162,7 @@ const zoomUpIn: MotionPreset = {
     const amount = clamp(num(ctx.params, 'amount', 25) * gainOf(ctx.strength), 2, 80) / 100
 
     const tracks = [
-      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: end, v: 1 + amount }], 'easeOutExpo')),
+      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: end, v: 1 + amount }], 'chewIn')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
   },
@@ -187,7 +189,8 @@ const zoomDownIn: MotionPreset = {
     const amount = clamp(num(ctx.params, 'amount', 25) * gainOf(ctx.strength), 2, 80) / 100
 
     const tracks = [
-      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 + amount }, { f: end, v: 1 }], 'easeOutExpo')),
+      // 넘치지 않는 곡선을 쓴다. 1 아래로 내려가면 캔버스 가장자리가 빈다.
+      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 + amount }, { f: end, v: 1 }], 'chewSoft')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
   },
@@ -254,7 +257,7 @@ const shineIn: MotionPreset = {
     const shineFrom = clamp(Math.round(end * 0.35), 1, Math.max(1, end - 1))
 
     const tracks = [
-      track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'easeOutBack')),
+      track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'chewPop')),
       track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
 

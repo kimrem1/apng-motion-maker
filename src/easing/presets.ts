@@ -154,6 +154,59 @@ export const EASING_PRESETS: EasingPreset[] = [
     canonical: PENNER.easeOutBack,
     chip: false,
   },
+  /*
+   * 쫀득한 곡선 넷. 프리셋의 등장 / 사라짐 / 강조가 쓴다.
+   *
+   * 왜 따로 만들었는가. '부드럽게 끝' 계열은 첫 프레임이 가장 빠르다. 16프레임짜리
+   * 등장이면 첫 두 프레임에 절반을 가 버리고 나머지 열 프레임은 거의 서 있다.
+   * 눈에는 "휙 지나가고 끝" 으로 읽힌다. '톡 튀기' 도 같은 출발이라 넘치는 양이
+   * 2% 에 그쳐 튀는 것이 보이지 않았다.
+   *
+   * 쫀득함은 세 가지에서 나온다. 출발이 0 이 아닌 작은 속도에서 붙어 올라가고,
+   * 가장 빠른 순간이 처음이 아니라 3할 지점에 오고, 목표를 넘었다가 남은 시간을
+   * 다 써서 돌아온다. 16프레임 기준 프레임당 최대 이동이 26% 에서 18% 로 내려간다.
+   */
+  {
+    id: 'chewIn',
+    label: '쫀득하게 도착',
+    hint: '부드럽게 출발해 목표를 조금 넘었다가 돌아와 앉는다. 등장과 이동의 기본.',
+    interp: 'bezier',
+    handles: h(0.3, 0.2, 0.25, 1.4),
+    chip: true,
+  },
+  {
+    id: 'chewPop',
+    label: '쫀득하게 튀기',
+    hint: '넘치는 양이 크다. 작게 시작해 톡 튀어나오는 등장에 쓴다.',
+    interp: 'bezier',
+    handles: h(0.3, 0.3, 0.3, 1.6),
+    chip: false,
+  },
+  {
+    id: 'chewSoft',
+    label: '쫀득하게 앉기',
+    hint: '넘치지 않는다. 흐림이나 투명도처럼 목표를 넘으면 안 되는 값에 쓴다.',
+    interp: 'bezier',
+    handles: h(0.3, 0.1, 0.2, 1),
+    chip: false,
+  },
+  {
+    id: 'chewOut',
+    label: '움찔하고 떠나기',
+    hint: '반대쪽으로 살짝 당겼다가 속도를 붙여 나간다. 사라짐에 쓴다.',
+    interp: 'bezier',
+    handles: h(0.5, -0.3, 0.78, 0.32),
+    chip: false,
+  },
+  {
+    id: 'easeInQuad',
+    label: '점점 빠르게 (약하게)',
+    hint: '마지막에 몰리지 않는 순한 가속. 사라지는 투명도에 쓴다.',
+    interp: 'bezier',
+    handles: h(0.55, 0.085, 0.68, 0.53),
+    canonical: PENNER.easeInQuad,
+    chip: false,
+  },
   {
     id: 'easeOutBounce',
     label: '탱탱볼',

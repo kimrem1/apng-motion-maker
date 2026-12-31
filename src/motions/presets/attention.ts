@@ -71,13 +71,13 @@ const zoomPunch: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'light',
-  defaultDurationMs: 550,
+  defaultDurationMs: 720,
   params: [
     { key: 'peak', label: '튀는 크기', type: 'number', min: 4, max: 40, step: 1, unit: '%', default: 18 },
     { key: 'settle', label: '남는 크기', type: 'number', min: 0, max: 20, step: 1, unit: '%', default: 4 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 550)
+    const span = resolveSpan(ctx, 720)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const peak = clamp(num(ctx.params, 'peak', 18) * gain, 2, 50) / 100
@@ -88,7 +88,12 @@ const zoomPunch: MotionPreset = {
       track(
         'scale',
         'ratio',
-        buildKeys([{ f: 0, v: 1 }, { f: hit, v: 1 + peak }, { f: end, v: 1 + settle }], 'easeOutQuint'),
+        // 치는 구간은 쫀득하게 올라가 꼭대기에서 멈추고, 내려앉는 구간은 양끝이 부드럽다.
+        // 둘 다 꼭대기에서 속도가 0 이라 이어 붙인 자리가 꺾이지 않는다.
+        buildKeys(
+          [{ f: 0, v: 1, ease: 'chewSoft' }, { f: hit, v: 1 + peak, ease: 'easeInOutSine' }, { f: end, v: 1 + settle }],
+          'easeInOutSine',
+        ),
       ),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
@@ -110,13 +115,13 @@ const zoomSquash: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 700,
+  defaultDurationMs: 1000,
   params: [
     { key: 'amount', label: '눌리는 정도', type: 'number', min: 1, max: 20, step: 1, unit: '%', default: 8 },
     { key: 'cycles', label: '반복 횟수', type: 'number', min: 1, max: 4, step: 1, unit: '회', default: 2 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 1000)
     const end = lastFrame(span, 'seamless')
     const amp = clamp(num(ctx.params, 'amount', 8) * gainOf(ctx.strength), 0.5, 25) / 100
     const cycles = limitCycles(end, num(ctx.params, 'cycles', 2), 4, 1)
@@ -155,7 +160,7 @@ function tiltPreset(id: string, label: string, hint: string, sign: number): Moti
       const angle = clamp(num(ctx.params, 'angle', 6) * gainOf(ctx.strength), 0.5, 45) * sign
 
       const tracks = [
-        track('rotate', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: angle }], 'easeOutExpo')),
+        track('rotate', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: angle }], 'chewIn')),
       ]
       return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('pingPongOnly') }
     },

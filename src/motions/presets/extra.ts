@@ -171,14 +171,14 @@ const bounceHop: MotionPreset = {
   overscan: 'required',
   easy: true,
   size: 'light',
-  defaultDurationMs: 800,
+  defaultDurationMs: 960,
   params: [
     { key: 'height', label: '뛰는 높이', type: 'number', min: 2, max: 30, step: 1, unit: '%', default: 10 },
     { key: 'squash', label: '눌리는 정도', type: 'number', min: 0, max: 25, step: 1, unit: '%', default: 10 },
     { key: 'cycles', label: '뛰는 횟수', type: 'number', min: 1, max: 4, step: 1, unit: '회', default: 1 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 800)
+    const span = resolveSpan(ctx, 960)
     const end = lastFrame(span, 'seamless')
     const gain = gainOf(ctx.strength)
     const h = clamp(num(ctx.params, 'height', 10) * gain, 1, 45)
@@ -317,13 +317,13 @@ const tada: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 1000,
+  defaultDurationMs: 1300,
   params: [
     { key: 'amount', label: '커지는 정도', type: 'number', min: 2, max: 30, step: 1, unit: '%', default: 10 },
     { key: 'angle', label: '까딱이는 각도', type: 'number', min: 1, max: 15, step: 1, unit: '도', default: 3 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 1000)
+    const span = resolveSpan(ctx, 1300)
     const end = lastFrame(span, 'seamless')
     const gain = gainOf(ctx.strength)
     const a = clamp(num(ctx.params, 'amount', 10) * gain, 0.5, 45) / 100
@@ -333,13 +333,15 @@ const tada: MotionPreset = {
       track(
         'scale',
         'ratio',
-        buildKeys(fracPoints(end, [[0, 1], [0.1, 1 - a], [0.2, 1 - a], [0.3, 1 + a], [0.8, 1 + a], [1, 1]]), 'easeInOutSine'),
+        buildKeys(fracPoints(end, [[0, 1], [0.12, 1 - a], [0.24, 1 - a], [0.38, 1 + a], [0.78, 1 + a], [1, 1]]), 'easeInOutSine'),
       ),
       track(
         'rotate',
         'deg',
         buildKeys(
-          fracPoints(end, [[0, 0], [0.1, -r], [0.2, -r], [0.3, r], [0.4, -r], [0.5, r], [0.6, -r], [0.7, r], [0.8, -r], [1, 0]]),
+          // 까딱임은 갈수록 잦아든다. 같은 폭으로 여덟 번 흔들면 한 번이 두 프레임이라
+          // 떨림으로 읽히고, 잦아들어야 "짜잔" 하고 멈춰 서는 것으로 읽힌다.
+          fracPoints(end, [[0, 0], [0.12, -r], [0.24, -r], [0.38, r], [0.52, -r * 0.8], [0.66, r * 0.55], [0.8, -r * 0.3], [1, 0]]),
           'easeInOutSine',
         ),
       ),
@@ -359,17 +361,19 @@ const rubberBand: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 900,
+  defaultDurationMs: 1100,
   params: [
     { key: 'amount', label: '늘어나는 정도', type: 'number', min: 5, max: 40, step: 1, unit: '%', default: 22 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 900)
+    const span = resolveSpan(ctx, 1100)
     const end = lastFrame(span, 'seamless')
     const a = clamp(num(ctx.params, 'amount', 22) * gainOf(ctx.strength), 1, 60) / 100
 
     // 한 번 출렁일 때마다 진폭이 줄어든다. 가로가 늘면 세로가 준다.
-    const wave: [number, number][] = [[0, 0], [0.3, 1], [0.4, -1], [0.5, 0.6], [0.65, -0.2], [0.75, 0.2], [1, 0]]
+    // 출렁임 간격을 고르게 둔다. 늘어난 직후 0.1 만에 반대로 꺾으면 두 프레임에
+    // 전체 폭을 오가서 튕기는 것이 아니라 깜빡이는 것으로 보인다.
+    const wave: [number, number][] = [[0, 0], [0.22, 1], [0.4, -0.75], [0.56, 0.45], [0.72, -0.2], [0.86, 0.08], [1, 0]]
     const tracks = [
       track('scaleX', 'ratio', buildKeys(fracPoints(end, wave.map(([u, w]) => [u, 1 + a * w])), 'easeInOutSine')),
       track('scaleY', 'ratio', buildKeys(fracPoints(end, wave.map(([u, w]) => [u, 1 - a * w])), 'easeInOutSine')),
@@ -450,7 +454,7 @@ const spinIn: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 700,
+  defaultDurationMs: 820,
   params: [
     { key: 'angle', label: '도는 각도', type: 'number', min: 30, max: 720, step: 15, unit: '도', default: 180 },
     {
@@ -466,7 +470,7 @@ const spinIn: MotionPreset = {
     { key: 'from', label: '시작 크기', type: 'number', min: 0.05, max: 0.9, step: 0.05, default: 0.3 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 820)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const sign = str(ctx.params, 'direction', 'cw') === 'ccw' ? -1 : 1
@@ -476,8 +480,8 @@ const spinIn: MotionPreset = {
     const fadeEnd = clamp(Math.round(end * 0.4), 1, end)
     const tracks = [
       // 끝 각도가 0 이어야 한다. 그래야 다 들어온 그림이 바로 서 있다.
-      track('rotate', 'deg', buildKeys([{ f: 0, v: -angle * sign }, { f: end, v: 0 }], 'easeOutQuint')),
-      track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'popBack')),
+      track('rotate', 'deg', buildKeys([{ f: 0, v: -angle * sign }, { f: end, v: 0 }], 'chewIn')),
+      track('scale', 'ratio', buildKeys([{ f: 0, v: from }, { f: end, v: 1 }], 'chewPop')),
       track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
@@ -498,13 +502,13 @@ const blurIn: MotionPreset = {
   overscan: 'auto',
   easy: true,
   size: 'normal',
-  defaultDurationMs: 700,
+  defaultDurationMs: 800,
   params: [
     { key: 'blur', label: '흐린 정도', type: 'number', min: 2, max: 40, step: 1, unit: 'px', default: 14 },
     { key: 'zoom', label: '당겨지는 정도', type: 'number', min: 0, max: 30, step: 1, unit: '%', default: 6 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 800)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const blur = clamp(num(ctx.params, 'blur', 14) * gain, 0.5, 60)
@@ -512,8 +516,8 @@ const blurIn: MotionPreset = {
 
     const fadeEnd = clamp(Math.round(end * 0.6), 1, end)
     const tracks = [
-      track('blur', 'px', buildKeys([{ f: 0, v: blur }, { f: end, v: 0 }], 'easeOutQuint')),
-      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 + zoom }, { f: end, v: 1 }], 'easeOutQuint')),
+      track('blur', 'px', buildKeys([{ f: 0, v: blur }, { f: end, v: 0 }], 'chewSoft')),
+      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 + zoom }, { f: end, v: 1 }], 'chewSoft')),
       track('opacity', 'ratio', buildKeys([{ f: 0, v: 0 }, { f: fadeEnd, v: 1 }], 'easeOutQuad')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
@@ -535,13 +539,13 @@ const popOut: MotionPreset = {
   overscan: 'required',
   easy: true,
   size: 'light',
-  defaultDurationMs: 450,
+  defaultDurationMs: 560,
   params: [
     { key: 'to', label: '끝 크기', type: 'number', min: 0.05, max: 0.95, step: 0.05, default: 0.5 },
     { key: 'swell', label: '부푸는 정도', type: 'number', min: 0, max: 20, step: 1, unit: '%', default: 6 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 450)
+    const span = resolveSpan(ctx, 560)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const to = clamp(1 - (1 - num(ctx.params, 'to', 0.5)) * gain, 0.03, 0.97)
@@ -598,7 +602,7 @@ const spinOut: MotionPreset = {
   overscan: 'required',
   easy: false,
   size: 'light',
-  defaultDurationMs: 600,
+  defaultDurationMs: 720,
   params: [
     { key: 'angle', label: '도는 각도', type: 'number', min: 30, max: 720, step: 15, unit: '도', default: 180 },
     {
@@ -614,7 +618,7 @@ const spinOut: MotionPreset = {
     { key: 'to', label: '끝 크기', type: 'number', min: 0.05, max: 0.9, step: 0.05, default: 0.3 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 600)
+    const span = resolveSpan(ctx, 720)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const sign = str(ctx.params, 'direction', 'cw') === 'ccw' ? -1 : 1
@@ -623,9 +627,9 @@ const spinOut: MotionPreset = {
 
     const fadeStart = clamp(Math.round(end * 0.4), 1, Math.max(1, end - 1))
     const tracks = [
-      track('rotate', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: angle * sign }], 'easeInExpo')),
-      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: end, v: to }], 'easeInExpo')),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInExpo')),
+      track('rotate', 'deg', buildKeys([{ f: 0, v: 0 }, { f: end, v: angle * sign }], 'chewOut')),
+      track('scale', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: end, v: to }], 'chewOut')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInQuad')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
   },

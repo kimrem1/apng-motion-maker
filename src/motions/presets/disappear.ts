@@ -26,7 +26,7 @@ import {
 const fadeOut: MotionPreset = {
   id: 'fade.out',
   label: '서서히 사라지기',
-  hint: '천천히 흐려지다 마지막에 확 빠진다.',
+  hint: '천천히 흐려지다 점점 빨리 빠진다.',
   category: 'disappear',
   tags: ['fade'],
   loopSafe: 'once',
@@ -45,7 +45,7 @@ const fadeOut: MotionPreset = {
     const points = hold > 0
       ? [{ f: 0, v: 1 }, { f: hold, v: 1 }, { f: end, v: 0 }]
       : [{ f: 0, v: 1 }, { f: end, v: 0 }]
-    const tracks = [track('opacity', 'ratio', buildKeys(points, 'easeInExpo'))]
+    const tracks = [track('opacity', 'ratio', buildKeys(points, 'easeInQuad'))]
 
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }
   },
@@ -65,24 +65,25 @@ const slideOutFade: MotionPreset = {
   overscan: 'allowEmpty',
   easy: true,
   size: 'light',
-  defaultDurationMs: 700,
+  defaultDurationMs: 800,
   params: [
     { key: 'direction', label: '나가는 방향', type: 'select', options: DIRECTION_OPTIONS, default: 'left' },
     { key: 'distance', label: '이동 거리', type: 'number', min: 2, max: 40, step: 1, unit: '%', default: 12 },
   ],
   emit(ctx): PresetEmission {
-    const span = resolveSpan(ctx, 700)
+    const span = resolveSpan(ctx, 800)
     const end = lastFrame(span, 'once')
     const gain = gainOf(ctx.strength)
     const dir = directionVector(str(ctx.params, 'direction', 'left'))
     const distance = clamp(num(ctx.params, 'distance', 12) * gain, 1, 60) * dir.sign
 
-    // 투명도는 3.5할 지점부터 떨어뜨린다. 처음부터 흐려지면 어디로 갔는지 안 보인다.
-    const fadeStart = clamp(Math.round(end * 0.35), 1, Math.max(1, end - 1))
+    // 투명도는 절반 지점부터 떨어뜨린다. 앞 절반은 반대쪽으로 움찔하는 구간이라
+    // 그때부터 흐려지면 어디로 갔는지 안 보인다.
+    const fadeStart = clamp(Math.round(end * 0.5), 1, Math.max(1, end - 1))
 
     const tracks = [
-      track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: 0 }, { f: end, v: distance }], 'easeInExpo')),
-      track('opacity', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInExpo')),
+      track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: 0 }, { f: end, v: distance }], 'chewOut')),
+      track('opacity', 'ratio', buildKeys([{ f: 0, v: 1 }, { f: fadeStart, v: 1 }, { f: end, v: 0 }], 'easeInQuad')),
     ]
 
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('once') }

@@ -144,18 +144,18 @@ function slidePreset(id: string, label: string, hint: string, direction: string)
     // 방향이 분명한 이동은 EASY 에서도 자주 찾는다. 접어 두면 못 찾는다.
     easy: true,
     size: 'light',
-    defaultDurationMs: 800,
+    defaultDurationMs: 1000,
     params: [
       { key: 'distance', label: '이동 거리', type: 'number', min: 1, max: 25, step: 1, unit: '%', default: 8 },
     ],
     emit(ctx): PresetEmission {
-      const span = resolveSpan(ctx, 800)
+      const span = resolveSpan(ctx, 1000)
       const end = lastFrame(span, 'pingPongOnly')
       const dir = directionVector(direction)
       const distance = clamp(num(ctx.params, 'distance', 8) * gainOf(ctx.strength), 0.5, 30) * dir.sign
 
       const tracks = [
-        track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: 0 }, { f: end, v: distance }], 'easeOutExpo')),
+        track(dir.prop, 'percentOfCanvas', buildKeys([{ f: 0, v: 0 }, { f: end, v: distance }], 'chewIn')),
       ]
       return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('pingPongOnly') }
     },
@@ -259,11 +259,11 @@ const crossUp = crossPreset(
   'up',
 )
 
-/** 대각선 흐름. 등속으로 흐르다 끝에서만 감속한다. */
+/** 대각선 흐름. 부드럽게 출발해 속도가 붙었다가 길게 감속하며 앉는다. */
 const slideDiagonal: MotionPreset = {
   id: 'slide.diagonal',
   label: '대각선 흐름',
-  hint: '비스듬히 흘러가다 끝에서 툭 멈춘다.',
+  hint: '비스듬히 흘러가다 끝에서 부드럽게 앉는다.',
   category: 'move',
   tags: ['move'],
   loopSafe: 'pingPongOnly',
@@ -283,8 +283,8 @@ const slideDiagonal: MotionPreset = {
     const dy = clamp(num(ctx.params, 'dy', 4) * gain, 0, 25)
 
     const tracks = [
-      track('translateX', 'percentOfCanvas', buildKeys([{ f: 0, v: -dx }, { f: end, v: dx }], 'easeOutCirc')),
-      track('translateY', 'percentOfCanvas', buildKeys([{ f: 0, v: -dy }, { f: end, v: dy }], 'easeOutCirc')),
+      track('translateX', 'percentOfCanvas', buildKeys([{ f: 0, v: -dx }, { f: end, v: dx }], 'chewSoft')),
+      track('translateY', 'percentOfCanvas', buildKeys([{ f: 0, v: -dy }, { f: end, v: dy }], 'chewSoft')),
     ]
     return { tracks, durationFrames: emitDuration(span, tracks), suggestedLoop: loopFor('pingPongOnly') }
   },
