@@ -17,7 +17,12 @@ import { useLayerUiStore } from '@/state/layerUi.ts'
 import { useTimelineUiStore } from '@/state/timelineUi.ts'
 import { useUiStore } from '@/state/ui.ts'
 import { pickLayerAt, readTranslatePx, type StageScene } from '@/ui/canvas/stageDrag.ts'
-import { COMMAND_BY_ID } from '@/ui/shortcuts/registry.ts'
+import {
+  COMMAND_BY_ID,
+  copySelectedLayers,
+  pasteCopiedLayers,
+  resetLayerClipboard,
+} from '@/ui/shortcuts/registry.ts'
 
 const ASSET: AssetRef = {
   id: 'a1', name: 'x', storeKey: 'k', naturalW: 200, naturalH: 200, hasAlpha: true,
@@ -340,6 +345,33 @@ describe('키프레임 단축키의 대상', () => {
     expect(s().doc.layers).toHaveLength(2)
     const copy = s().doc.layers[1]!
     expect(useLayerUiStore.getState().selectedLayerIds).toEqual([copy.id])
+  })
+
+  it('복사한 레이어가 원본 바로 위에 붙고 붙인 것이 골라진다', () => {
+    resetLayerClipboard()
+    const [A, B] = docWith(2)
+    // 복사한 적이 없으면 붙여넣기는 우리 차례가 아니다.
+    expect(pasteCopiedLayers('')).toBe(false)
+    expect(copySelectedLayers()).toBeNull()
+
+    useLayerUiStore.getState().setSelectedLayerIds([A!], A!)
+    const marker = copySelectedLayers()!
+    // 그 사이 클립보드가 다른 것으로 바뀌었으면 붙이지 않는다.
+    expect(pasteCopiedLayers('다른 글자')).toBe(false)
+    expect(s().doc.layers).toHaveLength(2)
+
+    expect(pasteCopiedLayers(marker)).toBe(true)
+    const ids = s().doc.layers.map((l) => l.id)
+    expect(ids).toHaveLength(3)
+    expect(ids[0]).toBe(A)
+    expect(ids[2]).toBe(B)
+    expect(useLayerUiStore.getState().selectedLayerIds).toEqual([ids[1]])
+
+    // 다시 붙여도 복제본이 아니라 처음 복사한 원본 위에 생긴다.
+    expect(pasteCopiedLayers(marker)).toBe(true)
+    expect(s().doc.layers).toHaveLength(4)
+    expect(s().doc.layers[0]!.id).toBe(A)
+    expect(s().doc.layers[3]!.id).toBe(B)
   })
 })
 

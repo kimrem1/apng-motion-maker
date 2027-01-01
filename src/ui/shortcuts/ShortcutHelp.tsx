@@ -41,6 +41,7 @@ const FOCUSABLE =
 
 /** 키맵에 없지만 사용자가 알아야 하는 포인터 조작. */
 const POINTER_NOTES: readonly { label: string; how: string }[] = [
+  { label: '레이어 복사 / 붙여넣기', how: 'Ctrl+C, Ctrl+V (원본 바로 위에 생깁니다)' },
   { label: '이미지 붙여넣기', how: 'Ctrl+V (화면 아무 곳에서나)' },
   { label: '이미지 넣기', how: '앱 어디에나 끌어다 놓기' },
   { label: '타임라인 확대', how: 'Ctrl + 휠' },

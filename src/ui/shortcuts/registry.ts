@@ -17,8 +17,10 @@
  *      when() 이 false 가 되어 팔레트에서 흐리게 보이고 이유가 뜬다. 조용히 죽지 않는다.
  *
  * 등록하지 않은 것 (중복 실행 방지):
- *   - Ctrl+V 붙여넣기: imageprep/useImageDrop.ts 가 window 의 paste 이벤트로 이미 받는다.
- *   - Ctrl+C / Ctrl+X: 브라우저 기본 동작에 양보한다.
+ *   - Ctrl+V 이미지 붙여넣기: imageprep/useImageDrop.ts 가 window 의 paste 이벤트로 받는다.
+ *   - Ctrl+C / Ctrl+V 레이어 복사: useShortcuts.ts 가 copy / paste 이벤트로 받는다
+ *     (아래 copySelectedLayers / pasteCopiedLayers).
+ *   - Ctrl+X: 브라우저 기본 동작에 양보한다.
  */
 
 import { layerKeyFrame } from '@/core/evaluate.ts'
@@ -430,6 +432,66 @@ function deleteSelection(): void {
   layerStore().clearLayerSelection()
 }
 
+/** 복제하고 복제본을 고른다. 이어서 옮기거나 값을 바꾸는 대상이 복제본이어야 한다. */
+function duplicateAndSelect(ids: readonly string[]): string[] {
+  const { layerIds } = docStore().duplicateLayers(ids)
+  const tops = layerIds.filter((id) => {
+    const layer = docStore().doc.layers.find((l) => l.id === id)
+    return layer !== undefined && (layer.folderId === undefined || !layerIds.includes(layer.folderId))
+  })
+  if (tops.length > 0) layerStore().setSelectedLayerIds(tops, tops[tops.length - 1] ?? null)
+  return layerIds
+}
+
+// ---------------------------------------------------------------------------
+// 레이어 복사 / 붙여넣기 (Ctrl+C / Ctrl+V)
+// ---------------------------------------------------------------------------
+
+/*
+ * 키가 아니라 copy / paste 이벤트로 받는다 (useShortcuts.ts). keydown 에서 Ctrl+V 를
+ * 막으면 paste 이벤트가 안 떠서 이미지 붙여넣기가 죽는다.
+ *
+ * 복사할 때 시스템 클립보드에 표식을 써 둔다. 붙여넣을 때 그 표식이 그대로 있으면
+ * 레이어를 붙인다. 그 사이 사용자가 밖에서 이미지를 복사했으면 표식이 사라져 있으므로
+ * 이미지 붙여넣기가 이긴다. 마지막에 복사한 것이 붙는다는 규칙이 저절로 지켜진다.
+ */
+let copiedLayerIds: string[] = []
+let copyMarker: string | null = null
+
+/**
+ * 고른 레이어를 복사해 둔다. 시스템 클립보드에 쓸 표식을 돌려준다.
+ * 고른 것이 없으면 null 이고 아무것도 바꾸지 않는다.
+ */
+export function copySelectedLayers(): string | null {
+  const ids = [...layerStore().selectedLayerIds]
+  if (ids.length === 0) return null
+  copiedLayerIds = ids
+  copyMarker = `mm-layers:${Date.now().toString(36)}:${ids.join(',')}`
+  return copyMarker
+}
+
+/**
+ * 복사해 둔 레이어를 원본 바로 위에 붙이고 붙인 것을 고른다.
+ * clipboardText 가 우리 표식이 아니면 우리 차례가 아니다 (false).
+ */
+export function pasteCopiedLayers(clipboardText: string): boolean {
+  if (copyMarker === null || clipboardText !== copyMarker) return false
+  const alive = new Set(docStore().doc.layers.map((l) => l.id))
+  const ids = copiedLayerIds.filter((id) => alive.has(id))
+  if (ids.length === 0) {
+    notify('복사한 레이어가 지워져 붙여넣을 수 없습니다.', 'error')
+    return true
+  }
+  duplicateAndSelect(ids)
+  return true
+}
+
+/** 테스트 전용. */
+export function resetLayerClipboard(): void {
+  copiedLayerIds = []
+  copyMarker = null
+}
+
 function applyPreset(presetId: string): void {
   /*
    * 같은 슬롯을 다시 누르면 끈다. 갤러리 카드와 같은 규칙이다.
@@ -546,13 +608,7 @@ const EDIT_COMMANDS: Command[] = [
         host.duplicateLayer(ids[0]!)
         return
       }
-      const { layerIds } = docStore().duplicateLayers(ids)
-      // 복제본을 고른다. 이어서 옮기거나 값을 바꾸는 대상이 복제본이어야 한다.
-      const tops = layerIds.filter((id) => {
-        const layer = docStore().doc.layers.find((l) => l.id === id)
-        return layer !== undefined && (layer.folderId === undefined || !layerIds.includes(layer.folderId))
-      })
-      if (tops.length > 0) layerStore().setSelectedLayerIds(tops, tops[tops.length - 1] ?? null)
+      duplicateAndSelect(ids)
     },
   },
   {

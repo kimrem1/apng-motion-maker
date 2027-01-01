@@ -25,10 +25,12 @@ import { tinykeys, type KeybindingsMap } from 'tinykeys'
 
 import {
   COMMANDS,
+  copySelectedLayers,
   getOverlay,
   isCommandAvailable,
   needsPlatformMod,
   parseBinding,
+  pasteCopiedLayers,
   type Command,
 } from './registry.ts'
 
@@ -255,6 +257,38 @@ export function useShortcuts(options: UseShortcutsOptions = {}): void {
     return () => {
       unbindOnce()
       unbindRepeat()
+    }
+  }, [])
+
+  // 레이어 복사 / 붙여넣기. 키가 아니라 클립보드 이벤트로 받는다 (registry.ts 참고).
+  useEffect(() => {
+    const blocked = (event: ClipboardEvent): boolean =>
+      !enabled ||
+      event.defaultPrevented ||
+      hasForeignModal() ||
+      getOverlay() !== null ||
+      isEditableTarget(event.target)
+
+    const onCopy = (event: ClipboardEvent): void => {
+      if (blocked(event) || !event.clipboardData) return
+      // 화면의 글자를 끌어 잡아 둔 상태면 그 글자를 복사하려는 것이다.
+      if (window.getSelection()?.isCollapsed === false) return
+      const marker = copySelectedLayers()
+      if (marker === null) return
+      event.clipboardData.setData('text/plain', marker)
+      event.preventDefault()
+    }
+
+    const onPaste = (event: ClipboardEvent): void => {
+      if (blocked(event) || !event.clipboardData) return
+      if (pasteCopiedLayers(event.clipboardData.getData('text/plain'))) event.preventDefault()
+    }
+
+    window.addEventListener('copy', onCopy)
+    window.addEventListener('paste', onPaste)
+    return () => {
+      window.removeEventListener('copy', onCopy)
+      window.removeEventListener('paste', onPaste)
     }
   }, [])
 }
