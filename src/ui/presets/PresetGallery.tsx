@@ -382,6 +382,8 @@ export function PresetGallery() {
       }
 
       // 단일 문자 단축키. 카드 안에 버튼을 두지 않는 대신이다.
+      // 수식자가 붙은 것(Ctrl+C 복사 등)은 우리 키가 아니다.
+      if (event.ctrlKey || event.metaKey || event.altKey) return
       const key = event.key.toLowerCase()
       if (key === 'f' && current) {
         event.preventDefault()

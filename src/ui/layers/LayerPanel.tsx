@@ -682,14 +682,20 @@ export function LayerPanel() {
       return
     }
 
-    if (e.key === 'l' || e.key === 'L') {
+    /*
+     * 글자 하나짜리 단축키는 수식자가 없을 때만 받는다. Ctrl+C 를 여기서 막으면
+     * 브라우저가 copy 이벤트를 내지 않아 레이어 복사가 죽고, 자르기만 켜진다.
+     */
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+
+    if (plain && (e.key === 'l' || e.key === 'L')) {
       e.preventDefault()
       setLayerFlag(layer.id, 'locked', !layer.locked)
       return
     }
 
     // 아래 모양으로 자르기. 폴더에서도 같이 동작한다.
-    if (e.key === 'c' || e.key === 'C') {
+    if (plain && (e.key === 'c' || e.key === 'C')) {
       e.preventDefault()
       setLayerClip([layer.id], layer.clipToBelow !== true)
       return
